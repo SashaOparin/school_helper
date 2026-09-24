@@ -11,6 +11,9 @@ from config.states import GET_CLASS, MAIN_MENU, SETTINGS, KONTROL
 
 # from ..config.states import GET_CLASS, MAIN_MENU, SETTINGS
 from db.users_crud import update_user
+from handlers.job_reminder import reminder
+from datetime import time
+from zoneinfo import  ZoneInfo
 
 
 # --------------------------------------------------------
@@ -36,11 +39,20 @@ async def get_users_class(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Asia/Novosibirsk
+    context.job_queue.run_daily(
+            reminder,
+            time(16, 0, tzinfo=ZoneInfo('Europe/Moscow')),
+            data={"name": update.effective_user.username},
+            name=f"job_{update.effective_user.id}",
+            user_id=update.effective_user.id,
+        )
     keyboard = [
         [InlineKeyboardButton("Поменять класс", callback_data="settings")],
         [InlineKeyboardButton("Спросить у Ассистента", callback_data="gpt_ask")],
         [InlineKeyboardButton("Викторина", callback_data="victor")],
         [InlineKeyboardButton("Подготовиться к контрольной", callback_data="kontrol")],
+        [InlineKeyboardButton("Тайм менеджер", callback_data="start_temple")],
     ]
     markup = InlineKeyboardMarkup(keyboard)
     query = update.callback_query
@@ -60,6 +72,7 @@ async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # -----------------------------------------------------------------------------
 async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    
     query = update.callback_query
     await query.answer("Вы зашли в смену класса")#, show_alert=True)
 
@@ -78,6 +91,8 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # -----------------------------------------------------------------------------------
 async def change_class(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    for job in context.job_queue.get_jobs_by_name(f'job_{update.effective_user.id}'):
+            job.schedule_removal()
     query = update.callback_query
     await query.answer()
 

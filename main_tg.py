@@ -32,10 +32,12 @@ from config.states import (
     SETTINGS,
     GET_VICTOR_ANSWER,
     KONTROL,
-    GET_KONTROL_ANSWER
+    GET_KONTROL_ANSWER,
+    TEMPLES
 )
 from db.database import create_tables
 from handlers.whisper import transcribe_voice
+from handlers.temple import start_temple,handle_photo
 
 # =====================================================================
 load_dotenv()
@@ -70,6 +72,8 @@ if __name__ == "__main__":
                 CallbackQueryHandler(victor_topic, pattern="victor"),
                 CallbackQueryHandler(change_class, pattern="settings"),
                 CallbackQueryHandler(start_kontrol, pattern="kontrol"),
+                CallbackQueryHandler(start_temple, pattern="start_temple"),
+
             ],
             GPT: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, ask_gpt),
@@ -94,11 +98,17 @@ if __name__ == "__main__":
                 MessageHandler(filters.VOICE, handle_voice), 
                 MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text_answer),
                 CallbackQueryHandler(back, pattern="back"),
+            ],
+            TEMPLES:[
+                MessageHandler(filters.PHOTO,handle_photo),
+                CallbackQueryHandler(back, pattern="back"),
+
             ]
         },
         fallbacks=[CommandHandler("start", start)],  # то что будет всегда работать
         persistent=True,
         name="conv_hand",
     )
+    # application.job_queue.run_daily()
     application.add_handler(conv_handler)
     application.run_polling()
