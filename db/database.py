@@ -33,6 +33,21 @@ async def create_tables(app):
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                        
                         FOREIGN KEY (quest_id) REFERENCES questions(id) ON DELETE CASCADE)""")   
+    await conn.execute("""CREATE TABLE IF NOT EXISTS temples(
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        subject TEXT,
+                        tg_id INTEGER,
+                        day TEXT,
+                        number_subject INTEGER,
+                        start_time TEXT,
+                        end_time TEXT,
+                        FOREIGN KEY (tg_id) REFERENCES users(id_tg) ON DELETE CASCADE)""")
+
+
+    
+    
+
+
     await conn.commit()
     await conn.close()
 
