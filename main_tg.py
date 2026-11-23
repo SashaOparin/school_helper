@@ -37,8 +37,9 @@ from config.states import (
 )
 from db.database import create_tables
 from handlers.whisper import transcribe_voice
-from handlers.temple import start_temple,handle_photo
-
+from handlers.schedule import start_schedule, handle_photo, schedule_added, open_schedule,update_description_handler
+from handlers.schedule import save_subject_description 
+from config.states import EDITING_DESC
 # =====================================================================
 load_dotenv()
 
@@ -72,7 +73,8 @@ if __name__ == "__main__":
                 CallbackQueryHandler(victor_topic, pattern="victor"),
                 CallbackQueryHandler(change_class, pattern="settings"),
                 CallbackQueryHandler(start_kontrol, pattern="kontrol"),
-                CallbackQueryHandler(start_temple, pattern="start_temple"),
+                CallbackQueryHandler(start_schedule, pattern="start_schedule"),
+                CallbackQueryHandler(open_schedule, pattern="open_schedule"),
 
             ],
             GPT: [
@@ -101,8 +103,13 @@ if __name__ == "__main__":
             ],
             TEMPLES:[
                 MessageHandler(filters.PHOTO,handle_photo),
+                CallbackQueryHandler(schedule_added, pattern="schedule_added"),
                 CallbackQueryHandler(back, pattern="back"),
-
+                CallbackQueryHandler(update_description_handler, pattern="update_description"),
+            ],
+            EDITING_DESC:[
+                MessageHandler(filters.TEXT & ~filters.COMMAND, save_subject_description), 
+                CallbackQueryHandler(back, pattern="back"), 
             ]
         },
         fallbacks=[CommandHandler("start", start)],  # то что будет всегда работать

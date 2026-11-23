@@ -32,17 +32,25 @@ async def create_tables(app):
                         correct INTEGER,
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                        
-                        FOREIGN KEY (quest_id) REFERENCES questions(id) ON DELETE CASCADE)""")   
-    await conn.execute("""CREATE TABLE IF NOT EXISTS temples(
+                        FOREIGN KEY (quest_id) REFERENCES questions(id) ON DELETE CASCADE)""")  
+    
+    await conn.execute("""CREATE TABLE IF NOT EXISTS schedule(
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        subject TEXT,
-                        tg_id INTEGER,
+                        subject TEXT, 
+                        tg_id INTEGER, 
                         day TEXT,
                         number_subject INTEGER,
                         start_time TEXT,
-                        end_time TEXT,
-                        FOREIGN KEY (tg_id) REFERENCES users(id_tg) ON DELETE CASCADE)""")
+                        end_time TEXT, 
+                        description TEXT DEFAULT '', -- Домашнее задание (текст),
+                        FOREIGN KEY (tg_id) REFERENCES users(id_tg) ON DELETE CASCADE) """)
 
+    schedule_columns = await conn.execute("PRAGMA table_info(schedule)")
+    schedule_columns = await schedule_columns.fetchall()
+    if "description" not in {column[1] for column in schedule_columns}:
+        await conn.execute(
+            "ALTER TABLE schedule ADD COLUMN description TEXT DEFAULT ''"
+        )
 
     
     
