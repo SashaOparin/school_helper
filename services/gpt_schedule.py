@@ -1,4 +1,6 @@
 from openai import AsyncOpenAI
+import json
+from db.schedule_crud import add_schedule_items
 
 TOOLS = [
     {
@@ -40,9 +42,7 @@ TOOLS = [
                             "number_subject":{
                                 "type": "integer"
                             },
-                            "tg_id":{
-                                "type": "integer"
-                            }
+                            
                         },
                         "required": [
                             "day",
@@ -50,7 +50,7 @@ TOOLS = [
                             "start_time",
                             "end_time",
                             "number_subject",
-                            "tg_id"
+                            
                         ],
                         "additionalProperties": False
                     }
@@ -76,7 +76,7 @@ async def get_schedule_from_gpt(tg_id: int, photo):
         },
         {
             "role": "user",
-            "content": [{"type": "input_text", "text": "Распиши расписание в формате дней. Используя инструменты добавь расписание в БД"},
+            "content": [{"type": "input_text", "text": f"Распиши расписание в формате дней. Используя инструменты добавь расписание в БД"},
                         {"type": "input_image", "image_url": photo}]
         }
     ]
@@ -86,7 +86,24 @@ async def get_schedule_from_gpt(tg_id: int, photo):
         input=messages,
         tools=TOOLS,
     )
+    messages += response.output
 
-    print(response.output_text)
+    for item in response.output:
+        if item.type == "function_call":
+            if item.name == "add_schedule_items":
+                
+                schedule_items = json.loads(item.arguments)["schedule_items"]
+                await add_schedule_items(schedule_items, tg_id)
+
+                # 4. Provide function call results to the model
+                messages.append(
+                    {
+                        "type": "function_call_output",
+                        "call_id": item.call_id,
+                        "output": schedule_items,
+                    }
+                )
+
+    print(messages)
 
 

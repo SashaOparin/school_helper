@@ -14,6 +14,7 @@ from db.users_crud import update_user
 from handlers.job_reminder import reminder
 from datetime import time
 from zoneinfo import  ZoneInfo
+from db.schedule_crud import get_schedule_items
 
 
 # --------------------------------------------------------
@@ -47,13 +48,18 @@ async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             name=f"job_{update.effective_user.id}",
             user_id=update.effective_user.id,
         )
+    schedule_items = await get_schedule_items(update.effective_user.id)
     keyboard = [
         [InlineKeyboardButton("Поменять класс", callback_data="settings")],
-        [InlineKeyboardButton("Спросить у Ассистента", callback_data="gpt_ask")],
-        [InlineKeyboardButton("Викторина", callback_data="victor")],
-        [InlineKeyboardButton("Подготовиться к контрольной", callback_data="kontrol")],
-        [InlineKeyboardButton("Тайм менеджер", callback_data="start_temple")],
-    ]
+        [InlineKeyboardButton("Спросить у Ассистента", callback_data="gpt_ask", style="primary")],
+        [InlineKeyboardButton("Викторина", callback_data="victor",style="primary")],
+        [InlineKeyboardButton("Подготовиться к контрольной", callback_data="kontrol",style="primary")]]
+    if schedule_items:
+        keyboard += [[InlineKeyboardButton("Моё расписание", callback_data="open_schedule",style="primary")]]
+    else:
+        keyboard += [[InlineKeyboardButton("Добавить расписание", callback_data="start_schedule")]]
+
+    
     markup = InlineKeyboardMarkup(keyboard)
     query = update.callback_query
     if query and query.data[-1] != ".":

@@ -25,19 +25,7 @@ async def update_user(id_tg: int, class_num: int):
         return True
 
         
-async def create_victorina(id_tg: int, victorina: str, answer: str, topic: str):
-    conn = await aiosqlite.connect("lead.db")
-    await conn.execute(
-        "INSERT INTO users (victorina, answer, topic) VALUES (?,?)", (victorina, answer, topic)
-    )
-    await conn.commit()
-    await conn.close()
 
-async def get_victorina(id_tg: int):
-    async with  aiosqlite.connect("lead.db") as db:
-        db.row_factory = aiosqlite.Row
-        cursor = await db.execute("SELECT * FROM victorina WHERE id_tg = ?", (id_tg,))
-        user = await cursor.fetchone()
-        if user:
-            return dict(user)
+
+
         
