@@ -13,7 +13,7 @@ from telegram.ext import (
 # ===========================
 from dotenv import load_dotenv
 
-from handlers.main_menu_handlers import settings, get_users_class, change_class
+from handlers.main_menu_handlers import settings, get_users_class, change_class, main_menu
 
 from handlers.start_handler import start
 
@@ -116,6 +116,7 @@ if __name__ == "__main__":
             TEMPLES:[
                 MessageHandler(filters.PHOTO,handle_photo),
                 CallbackQueryHandler(schedule_added, pattern="schedule_added"),
+                CallbackQueryHandler(main_menu, pattern="main_menu"),
                 CallbackQueryHandler(
                     request_schedule_deletion, pattern="request_schedule_deletion"
                 ),

@@ -13,20 +13,31 @@ logger = logging.getLogger(__name__)
 
 
 def _parse_subject_id(args):
+    """Возвращает ID из аргумента /start вида subject_123."""
     if not args:
         return None
 
-    prefix, separator, value = args[0].partition("_")
-    if prefix != "subject" or not separator or not value.isascii() or not value.isdigit():
+    # Сначала проверяем, что аргумент начинается с "subject_".
+    prefix, separator, id_text = args[0].partition("_")
+    if prefix != "subject" or separator != "_":
         return None
 
+    # ID должен состоять только из обычных цифр: без знака и букв.
+    if not id_text.isascii() or not id_text.isdigit():
+        return None
+
+    # Превращаем текст в число. Очень длинный текст Python тоже может отклонить.
     try:
-        subject_id = int(value)
+        subject_id = int(id_text)
     except ValueError:
         return None
 
-    if not 0 < subject_id <= 9_223_372_036_854_775_807:
+    # В базе ID — положительное целое число, помещающееся в SQLite.
+    if subject_id < 1:
         return None
+    if subject_id > 9_223_372_036_854_775_807:
+        return None
+
     return subject_id
 
 
@@ -34,6 +45,7 @@ async def _delete_message_if_possible(bot, chat_id, message_id):
     try:
         await bot.delete_message(chat_id=chat_id, message_id=message_id)
     except TelegramError:
+        # Если удалить сообщение не получилось, записываем ошибку и продолжаем работу.
         logger.warning(
             "Could not delete message %s in chat %s",
             message_id,
@@ -43,17 +55,61 @@ async def _delete_message_if_possible(bot, chat_id, message_id):
 
 
 async def _clear_editing_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    prompt_id = context.user_data.pop("editing_prompt_id", None)
+    # Сбрасываем старый режим редактирования, чтобы он не мешал новому /start.
+    prompt_message_id = context.user_data.pop("editing_prompt_id", None)
     context.user_data.pop("editing_id", None)
-    if prompt_id is not None:
-        await _delete_message_if_possible(
-            context.bot,
-            update.effective_user.id,
-            prompt_id,
+    if prompt_message_id is None:
+        return
+
+    await _delete_message_if_possible(
+        context.bot,
+        update.effective_user.id,
+        prompt_message_id,
+    )
+
+
+async def _start_subject_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Открывает редактирование предмета по ссылке; False означает обычный /start."""
+    subject_id = _parse_subject_id(context.args)
+    if subject_id is None:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Ссылка на предмет повреждена или устарела.",
         )
+        return False
+
+    subject = await get_schedule_item_by_id(update.effective_user.id, subject_id)
+    if subject is None:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Этот предмет больше не найден в расписании.",
+        )
+        return False
+
+    await _clear_editing_prompt(update, context)
+    prompt_message = await context.bot.send_message(
+        chat_id=update.effective_user.id,
+        text=f"Напиши новое описание для «{subject['subject']}».",
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "Удалить предмет",
+                        callback_data="request_subject_deletion",
+                    )
+                ]
+            ]
+        ),
+    )
+
+    # Эти ID нужны обработчикам, которые сохраняют описание или удаляют предмет.
+    context.user_data["editing_id"] = subject_id
+    context.user_data["editing_prompt_id"] = prompt_message.message_id
+    return True
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Убираем из чата команду /start, если Telegram передал её как сообщение.
     if update.message is not None:
         await _delete_message_if_possible(
             context.bot,
@@ -61,46 +117,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             update.message.message_id,
         )
 
-    is_subject_link = bool(
-        context.args and context.args[0].startswith("subject_")
-    )
-    if is_subject_link:
-        subject_id = _parse_subject_id(context.args)
-        if subject_id is None:
-            await context.bot.send_message(
-                chat_id=update.effective_chat.id,
-                text="Ссылка на предмет повреждена или устарела.",
-            )
-        else:
-            subject = await get_schedule_item_by_id(
-                update.effective_user.id,
-                subject_id,
-            )
-            if subject is not None:
-                await _clear_editing_prompt(update, context)
-                prompt_message = await context.bot.send_message(
-                    chat_id=update.effective_user.id,
-                    text=f"Напиши новое описание для «{subject['subject']}».",
-                    reply_markup=InlineKeyboardMarkup(
-                        [
-                            [
-                                InlineKeyboardButton(
-                                    "Удалить предмет",
-                                    callback_data="request_subject_deletion",
-                                )
-                            ]
-                        ]
-                    ),
-                )
-                context.user_data["editing_id"] = subject_id
-                context.user_data["editing_prompt_id"] = prompt_message.message_id
-                return EDITING_DESC
+    # Ссылка subject_... нужна, чтобы открыть редактирование предмета из расписания.
+    has_subject_link = context.args and context.args[0].startswith("subject_")
+    if has_subject_link and await _start_subject_edit(update, context):
+        return EDITING_DESC
 
-            await context.bot.send_message(
-                chat_id=update.effective_chat.id,
-                text="Этот предмет больше не найден в расписании.",
-            )
-
+    # Если это обычный /start (или ссылка не сработала), показываем меню/регистрацию.
     await _clear_editing_prompt(update, context)
     user = await get_user(update.effective_user.id)
     if user is None:
@@ -114,6 +136,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return GET_CLASS
 
+    # Берём класс из текущего сеанса, а если его нет — из базы.
     class_user = context.user_data.get("class_user") or user["class"]
     if class_user is None:
         await context.bot.send_message(

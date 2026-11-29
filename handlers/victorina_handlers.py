@@ -7,6 +7,7 @@ from telegram.ext import (
     ContextTypes,
 )
 from openai import AsyncOpenAI
+import random
 
 from config.states import GET_VICTOR_TOPIC, GET_VICTOR_ANSWER
 import json
@@ -44,6 +45,7 @@ async def victor_asver(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if 'last_quest_id' in context.user_data:
         context.user_data.pop('last_quest_id')
     context.user_data['win'] = 0
+    context.user_data['wrong_answers'] = []
 
     if not question_list:
         client = AsyncOpenAI()
@@ -61,6 +63,9 @@ async def victor_asver(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await create_victorina(class_num=class_user, topic=tema, question_list=question_list)
     
     # одинаковые действия для БД и ГПТ
+    for question in question_list:
+        random.shuffle(question["answers"])
+
     context.user_data["question_list"] = question_list
     context.user_data["num_quest"] = 0
     await context.bot.delete_message(chat_id = update.effective_chat.id, message_id = message.id)
@@ -91,6 +96,7 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     query = update.callback_query
     context.user_data['win'] = context.user_data.get('win', 0)  
+    context.user_data['wrong_answers'] = context.user_data.get('wrong_answers', [])
 
 
     last_quest_id = context.user_data.get('last_quest_id')
@@ -100,24 +106,28 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
     s_answer = query.data
     question_list = context.user_data["question_list"] 
     current_question = question_list[context.user_data["num_quest"]]
-      
-    if s_answer[:-1] == current_question["correct_answer"]:
-        
-        await query.edit_message_text("Правильный ответ")
+
+    user_answer = s_answer[:-1]
+    correct_answer = current_question["correct_answer"]
+    
+    if user_answer == correct_answer:
+        await query.edit_message_text(
+            f"Вопрос: {current_question['question']}\n\n"
+            f"Правильный ответ: {correct_answer}\n"
+            "Это ваш ответ ✅"
+        )
         context.user_data['win'] += 1
-        # await context.bot.send_message(
-        keyboard = [
-            [InlineKeyboardButton("Назад", callback_data="back")],
-        ]
-        markup = InlineKeyboardMarkup(keyboard)        
-        #     chat_id=update.effective_chat.id, text=
-        # )
     else:
-        await query.edit_message_text("Неправильный ответ")
-        keyboard = [
-            [InlineKeyboardButton("Назад", callback_data="back")],
-        ]
-        markup = InlineKeyboardMarkup(keyboard)
+        await query.edit_message_text(
+            f"Вопрос: {current_question['question']}\n\n"
+            f"Ваш ответ: {user_answer}❌\n"
+            f"Правильный ответ: {correct_answer}"
+        )
+        context.user_data['wrong_answers'].append({
+            "question": current_question["question"],
+            "user_answer": user_answer,
+            "correct_answer": correct_answer,
+        })
         
      
     context.user_data["num_quest"] += 1
@@ -125,9 +135,28 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data["num_quest"] < len(question_list):
         return await ask_question(update, context)
     else:
+        if context.user_data['win'] / len(question_list) < 3 / 5:
+            grade = 2
+        else:
+            grade = context.user_data['win'] * 5 / len(question_list)
+
         await query.edit_message_text(
-            text=f"Количество правильных ответов - {context.user_data['win']}/5 ",
+            text=f"Количество правильных ответов - {context.user_data['win']}/{len(question_list)} \n Твоя оценка: {grade}",
         )
+
+        wrong_answers = context.user_data['wrong_answers']
+        if wrong_answers:
+            text = "Ваши неправильные ответы:\n"
+            for wrong in wrong_answers:
+                text += (
+                    f"\nВопрос: {wrong['question']}\n"
+                    f"Ваш ответ: {wrong['user_answer']} ❌\n"
+                    f"Правильный ответ: {wrong['correct_answer']}\n"
+                )
+            await context.bot.send_message(
+                chat_id=update.effective_chat.id,
+                text=text,
+            )
 
         return await main_menu(update, context) 
 
