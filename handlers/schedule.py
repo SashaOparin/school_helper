@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import html
 from aiosqlite import context
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
@@ -33,7 +34,7 @@ async def start_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _show_schedule_upload(
-    query, text="Вы зашли в расписание дз. Отправьте своё расписание."
+    query, text="Вы зашли в расписание дз. Отправляйте расписание по одному фото за раз."
 ):
     keyboard = [
         [InlineKeyboardButton("Завершить", callback_data="schedule_added")],
@@ -124,18 +125,18 @@ async def open_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
             number = 1
             if text:
                 text += "\n"
-            text += f"{day.capitalize()}:\n"
+            text += f"{html.escape(day.capitalize())}:\n"
 
         subject_id = subject["id"]
-        subject_name = subject["subject"]
+        subject_name = str(subject["subject"])
         text += (
             f'{number}. <a href="https://t.me/SchoolAssistant_Bot'
-            f'?start=subject_{subject_id}">{subject_name}</a>\n'
+            f'?start=subject_{subject_id}">{html.escape(subject_name)}</a>\n'
         )
         number += 1
 
     await query.edit_message_text(
-        text=f"{text}", reply_markup=markup, parse_mode="HTML"
+        text=text, reply_markup=markup, parse_mode="HTML"
     )
     return TEMPLES
 
