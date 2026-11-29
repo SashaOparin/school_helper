@@ -56,6 +56,48 @@ async def get_schedule_items(tg_id):
     return []
 
 
+async def delete_schedule_items(tg_id: int):
+    async with aiosqlite.connect("lead.db") as db:
+        await db.execute("DELETE FROM schedule WHERE tg_id = ?", (tg_id,))
+        await db.commit()
+
+
+async def delete_schedule_item(tg_id: int, subject_id: int) -> bool:
+    async with aiosqlite.connect("lead.db") as db:
+        cursor = await db.execute(
+            "SELECT day FROM schedule WHERE tg_id = ? AND id = ?",
+            (tg_id, subject_id),
+        )
+        subject = await cursor.fetchone()
+        if subject is None:
+            return False
+
+        day = subject[0]
+        await db.execute(
+            "DELETE FROM schedule WHERE tg_id = ? AND id = ?",
+            (tg_id, subject_id),
+        )
+        cursor = await db.execute(
+            """
+            SELECT id FROM schedule
+            WHERE tg_id = ? AND day IS ?
+            ORDER BY
+                CASE WHEN number_subject IS NULL THEN 999 ELSE number_subject END,
+                id
+            """,
+            (tg_id, day),
+        )
+        remaining_subjects = await cursor.fetchall()
+        for number_subject, (remaining_id,) in enumerate(remaining_subjects, start=1):
+            await db.execute(
+                "UPDATE schedule SET number_subject = ? WHERE tg_id = ? AND id = ?",
+                (number_subject, tg_id, remaining_id),
+            )
+
+        await db.commit()
+        return True
+
+
 async def get_schedule_item_by_id(tg_id: int, subject_id: int):
     async with aiosqlite.connect("lead.db") as db:
         db.row_factory = aiosqlite.Row

@@ -82,7 +82,7 @@ async def get_schedule_from_gpt(tg_id: int, photo):
     ]
 
     response = await client.responses.create(
-        model="gpt-5.4-mini",
+        model="gpt-6-luna",
         input=messages,
         tools=TOOLS,
     )

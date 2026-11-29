@@ -7,7 +7,13 @@ from openai import AsyncOpenAI
 from config.states import TEMPLES
 from services.gpt_schedule import get_schedule_from_gpt
 from handlers.main_menu_handlers import main_menu
-from db.schedule_crud import get_schedule_items, update_subject_description
+from db.schedule_crud import (
+    delete_schedule_item,
+    delete_schedule_items,
+    get_schedule_item_by_id,
+    get_schedule_items,
+    update_subject_description,
+)
 from config.states import EDITING_DESC
 
 
@@ -23,6 +29,12 @@ async def schedule_added(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+    return await _show_schedule_upload(query)
+
+
+async def _show_schedule_upload(
+    query, text="Вы зашли в расписание дз. Отправьте своё расписание."
+):
     keyboard = [
         [InlineKeyboardButton("Завершить", callback_data="schedule_added")],
         [InlineKeyboardButton("Назад", callback_data="back")],
@@ -34,7 +46,7 @@ async def start_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # markup = InlineKeyboardMarkup(keyboard)
 
     await query.edit_message_text(
-        text="Вы зашли в расписание дз. Отправьте своё расписание.",
+        text=text,
         reply_markup=markup,
     )
     return TEMPLES
@@ -65,23 +77,42 @@ async def open_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("В главное меню", callback_data="main_menu")],
         [InlineKeyboardButton("Создать описание", callback_data="update_description")],
     ]
-    markup = InlineKeyboardMarkup(keyboard)
     # случай пустого расписания.
     if not schedule_lst:
+        markup = InlineKeyboardMarkup(keyboard)
         await query.edit_message_text(
             text="Расписание пока пустое.",
             reply_markup=markup,
         )
         return TEMPLES
 
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                "Удалить всё расписание",
+                callback_data="request_schedule_deletion",
+            )
+        ]
+    )
+    markup = InlineKeyboardMarkup(keyboard)
+
     weekdays = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
     day_order = {day: index for index, day in enumerate(weekdays)}
-    schedule_lst.sort(
-        key=lambda x: (
-            day_order.get(str(x["day"]).strip().lower(), len(day_order)),
-            x["number_subject"] if x["number_subject"] is not None else 999,
-        )
-    )
+
+    def schedule_sort_key(schedule_item):
+        day = str(schedule_item["day"]).strip().lower()
+        if day in day_order:
+            day_position = day_order[day]
+        else:
+            day_position = len(day_order)
+
+        subject_number = schedule_item["number_subject"]
+        if subject_number is None:
+            subject_number = 999
+
+        return day_position, subject_number
+
+    schedule_lst.sort(key=schedule_sort_key)
 
     text = ""
     current_day = None
@@ -109,6 +140,122 @@ async def open_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return TEMPLES
 
 
+async def request_schedule_deletion(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    query = update.callback_query
+    await query.answer()
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                "Да, удалить всё", callback_data="confirm_schedule_deletion"
+            )
+        ],
+        [InlineKeyboardButton("Отмена", callback_data="cancel_schedule_deletion")],
+    ]
+    await query.edit_message_text(
+        text=(
+            "Вы уверены, что хотите удалить всё своё расписание? "
+            "Это действие нельзя отменить."
+        ),
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+    return TEMPLES
+
+
+async def confirm_schedule_deletion(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    query = update.callback_query
+    await delete_schedule_items(update.effective_user.id)
+    await query.answer("Расписание удалено.")
+    return await _show_schedule_upload(
+        query,
+        text="Расписание удалено. Отправьте новое расписание.",
+    )
+
+
+async def cancel_schedule_deletion(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    return await open_schedule(update, context)
+
+
+async def request_subject_deletion(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    query = update.callback_query
+    await query.answer()
+
+    subject_id = context.user_data.get("editing_id")
+    if subject_id is None:
+        await query.edit_message_text("Сначала выберите предмет из расписания.")
+        return EDITING_DESC
+
+    subject = await get_schedule_item_by_id(update.effective_user.id, subject_id)
+    if subject is None:
+        context.user_data.pop("editing_id", None)
+        context.user_data.pop("editing_prompt_id", None)
+        await query.edit_message_text("Этот предмет уже отсутствует в расписании.")
+        return TEMPLES
+
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                "Да, удалить предмет",
+                callback_data="confirm_subject_deletion",
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                "Отмена",
+                callback_data="cancel_subject_deletion",
+            )
+        ],
+    ]
+    await query.edit_message_text(
+        text=(
+            f"Удалить предмет «{subject['subject']}»? "
+            "Остальные предметы этого дня будут перенумерованы."
+        ),
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+    return EDITING_DESC
+
+
+async def confirm_subject_deletion(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    query = update.callback_query
+    subject_id = context.user_data.get("editing_id")
+    if subject_id is None:
+        await query.answer(
+            "Сначала выберите предмет из расписания.",
+            show_alert=True,
+        )
+        return EDITING_DESC
+
+    deleted = await delete_schedule_item(update.effective_user.id, subject_id)
+    context.user_data.pop("editing_id", None)
+    context.user_data.pop("editing_prompt_id", None)
+
+    if not deleted:
+        await query.answer(
+            "Этот предмет уже отсутствует в расписании.",
+            show_alert=True,
+        )
+        await query.edit_message_text("Этот предмет уже отсутствует в расписании.")
+        return TEMPLES
+
+    return await open_schedule(update, context)
+
+
+async def cancel_subject_deletion(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    return await open_schedule(update, context)
+
+
 async def update_description_handler(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
@@ -116,8 +263,12 @@ async def update_description_handler(
     if query:
         await query.answer()
 
-    await query.edit_message_text(
-        text="Нажмите на название предмета в расписании, затем отправьте новое описание."
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text=(
+            "Нажмите на название предмета в расписании, "
+            "затем отправьте новое описание."
+        ),
     )
     return TEMPLES
 

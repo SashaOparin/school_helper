@@ -37,7 +37,19 @@ from config.states import (
 )
 from db.database import create_tables
 from handlers.whisper import transcribe_voice
-from handlers.schedule import start_schedule, handle_photo, schedule_added, open_schedule,update_description_handler
+from handlers.schedule import (
+    start_schedule,
+    handle_photo,
+    schedule_added,
+    open_schedule,
+    update_description_handler,
+    request_schedule_deletion,
+    confirm_schedule_deletion,
+    cancel_schedule_deletion,
+    request_subject_deletion,
+    confirm_subject_deletion,
+    cancel_subject_deletion,
+)
 from handlers.schedule import save_subject_description 
 from config.states import EDITING_DESC
 # =====================================================================
@@ -104,11 +116,29 @@ if __name__ == "__main__":
             TEMPLES:[
                 MessageHandler(filters.PHOTO,handle_photo),
                 CallbackQueryHandler(schedule_added, pattern="schedule_added"),
+                CallbackQueryHandler(
+                    request_schedule_deletion, pattern="request_schedule_deletion"
+                ),
+                CallbackQueryHandler(
+                    confirm_schedule_deletion, pattern="confirm_schedule_deletion"
+                ),
+                CallbackQueryHandler(
+                    cancel_schedule_deletion, pattern="cancel_schedule_deletion"
+                ),
                 CallbackQueryHandler(back, pattern="back"),
                 CallbackQueryHandler(update_description_handler, pattern="update_description"),
             ],
             EDITING_DESC:[
                 MessageHandler(filters.TEXT & ~filters.COMMAND, save_subject_description), 
+                CallbackQueryHandler(
+                    request_subject_deletion, pattern="request_subject_deletion"
+                ),
+                CallbackQueryHandler(
+                    confirm_subject_deletion, pattern="confirm_subject_deletion"
+                ),
+                CallbackQueryHandler(
+                    cancel_subject_deletion, pattern="cancel_subject_deletion"
+                ),
                 CallbackQueryHandler(back, pattern="back"), 
             ]
         },
