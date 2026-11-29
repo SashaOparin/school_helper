@@ -116,3 +116,22 @@ async def update_subject_description(subject_id: int, description: str):
             (description, subject_id)
         )
         await db.commit()
+
+
+async def update_subject_time(
+    tg_id: int,
+    subject_id: int,
+    start_time: str,
+    end_time: str,
+) -> bool:
+    async with aiosqlite.connect("lead.db") as db:
+        cursor = await db.execute(
+            """
+            UPDATE schedule
+            SET start_time = ?, end_time = ?
+            WHERE tg_id = ? AND id = ?
+            """,
+            (start_time, end_time, tg_id, subject_id),
+        )
+        await db.commit()
+        return cursor.rowcount > 0

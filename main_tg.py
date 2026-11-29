@@ -17,7 +17,7 @@ from handlers.main_menu_handlers import settings, get_users_class, change_class,
 
 from handlers.start_handler import start
 
-from handlers.gpt_handlers import start_gpt, ask_gpt
+from handlers.gpt_handlers import start_gpt, ask_gpt, back as gpt_back
 
 from handlers.victorina_handlers import victor_asver, victor_topic, back, get_ansver
 
@@ -42,15 +42,14 @@ from handlers.schedule import (
     handle_photo,
     schedule_added,
     open_schedule,
-    update_description_handler,
     request_schedule_deletion,
     confirm_schedule_deletion,
     cancel_schedule_deletion,
     request_subject_deletion,
     confirm_subject_deletion,
     cancel_subject_deletion,
+    save_schedule_edit,
 )
-from handlers.schedule import save_subject_description 
 from config.states import EDITING_DESC
 # =====================================================================
 load_dotenv()
@@ -78,9 +77,11 @@ if __name__ == "__main__":
         states={
             GET_CLASS: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, get_users_class),
+                MessageHandler(filters.VOICE, handle_voice),
             ],
             MAIN_MENU: [
                 MessageHandler(filters.Regex("Настройки"), settings),
+                MessageHandler(filters.VOICE, handle_voice),
                 CallbackQueryHandler(start_gpt, pattern="gpt_ask"),
                 CallbackQueryHandler(victor_topic, pattern="victor"),
                 CallbackQueryHandler(change_class, pattern="settings"),
@@ -91,10 +92,12 @@ if __name__ == "__main__":
             ],
             GPT: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, ask_gpt),
-                CallbackQueryHandler(back, pattern="back"),
+                MessageHandler(filters.VOICE, handle_voice),
+                CallbackQueryHandler(gpt_back, pattern="back"),
             ],
             GET_VICTOR_TOPIC: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, victor_asver),
+                MessageHandler(filters.VOICE, handle_voice),
                 CallbackQueryHandler(back, pattern="back"),
             ],
             GET_VICTOR_ANSWER: [
@@ -107,6 +110,7 @@ if __name__ == "__main__":
             KONTROL: [
                 CallbackQueryHandler(back, pattern="back"),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, hp_kontrol),
+                MessageHandler(filters.VOICE, handle_voice),
             ],
             GET_KONTROL_ANSWER:[
                 MessageHandler(filters.VOICE, handle_voice), 
@@ -127,10 +131,10 @@ if __name__ == "__main__":
                     cancel_schedule_deletion, pattern="cancel_schedule_deletion"
                 ),
                 CallbackQueryHandler(back, pattern="back"),
-                CallbackQueryHandler(update_description_handler, pattern="update_description"),
             ],
             EDITING_DESC:[
-                MessageHandler(filters.TEXT & ~filters.COMMAND, save_subject_description), 
+                MessageHandler(filters.TEXT & ~filters.COMMAND, save_schedule_edit),
+                MessageHandler(filters.VOICE, handle_voice),
                 CallbackQueryHandler(
                     request_subject_deletion, pattern="request_subject_deletion"
                 ),
@@ -141,7 +145,7 @@ if __name__ == "__main__":
                     cancel_subject_deletion, pattern="cancel_subject_deletion"
                 ),
                 CallbackQueryHandler(back, pattern="back"), 
-            ]
+            ],
         },
         fallbacks=[CommandHandler("start", start)],  # то что будет всегда работать
         persistent=True,
