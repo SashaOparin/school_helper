@@ -12,14 +12,14 @@ from handlers.main_menu_handlers import main_menu
 logger = logging.getLogger(__name__)
 
 
-def _parse_subject_id(args):
-    """Возвращает ID из аргумента /start вида subject_123."""
+def _parse_schedule_item_id(args, link_type):
+    """Возвращает ID из ссылки вида subject_123 или time_123."""
     if not args:
         return None
 
-    # Сначала проверяем, что аргумент начинается с "subject_".
+    # Сначала проверяем, что ссылка ведёт к предмету или его времени.
     prefix, separator, id_text = args[0].partition("_")
-    if prefix != "subject" or separator != "_":
+    if prefix != link_type or separator != "_":
         return None
 
     # ID должен состоять только из обычных цифр: без знака и букв.
@@ -58,6 +58,7 @@ async def _clear_editing_prompt(update: Update, context: ContextTypes.DEFAULT_TY
     # Сбрасываем старый режим редактирования, чтобы он не мешал новому /start.
     prompt_message_id = context.user_data.pop("editing_prompt_id", None)
     context.user_data.pop("editing_id", None)
+    context.user_data.pop("editing_time_id", None)
     if prompt_message_id is None:
         return
 
@@ -70,7 +71,7 @@ async def _clear_editing_prompt(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def _start_subject_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Открывает редактирование предмета по ссылке; False означает обычный /start."""
-    subject_id = _parse_subject_id(context.args)
+    subject_id = _parse_schedule_item_id(context.args, "subject")
     if subject_id is None:
         await context.bot.send_message(
             chat_id=update.effective_chat.id,
@@ -108,6 +109,36 @@ async def _start_subject_edit(update: Update, context: ContextTypes.DEFAULT_TYPE
     return True
 
 
+async def _start_time_edit(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    subject_id = _parse_schedule_item_id(context.args, "time")
+    if subject_id is None:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Ссылка на время урока повреждена или устарела.",
+        )
+        return False
+
+    subject = await get_schedule_item_by_id(update.effective_user.id, subject_id)
+    if subject is None:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Этот урок больше не найден в расписании.",
+        )
+        return False
+
+    await _clear_editing_prompt(update, context)
+    prompt_message = await context.bot.send_message(
+        chat_id=update.effective_user.id,
+        text=(
+            f"Введи новое время для «{subject['subject']}» "
+            "(начало и конец, например 09:00-09:45)."
+        ),
+    )
+    context.user_data["editing_time_id"] = subject_id
+    context.user_data["editing_prompt_id"] = prompt_message.message_id
+    return True
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Убираем из чата команду /start, если Telegram передал её как сообщение.
     if update.message is not None:
@@ -117,9 +148,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             update.message.message_id,
         )
 
-    # Ссылка subject_... нужна, чтобы открыть редактирование предмета из расписания.
-    has_subject_link = context.args and context.args[0].startswith("subject_")
-    if has_subject_link and await _start_subject_edit(update, context):
+    # Ссылки из расписания открывают редактирование названия или времени урока.
+    link_type = None
+    if context.args:
+        if context.args[0].startswith("subject_"):
+            link_type = "subject"
+        elif context.args[0].startswith("time_"):
+            link_type = "time"
+
+    if link_type == "subject" and await _start_subject_edit(update, context):
+        return EDITING_DESC
+    if link_type == "time" and await _start_time_edit(update, context):
         return EDITING_DESC
 
     # Если это обычный /start (или ссылка не сработала), показываем меню/регистрацию.

@@ -55,13 +55,21 @@ async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("Викторина", callback_data="victor",style="primary")],
         [InlineKeyboardButton("Подготовиться к контрольной", callback_data="kontrol",style="primary")]]
     if schedule_items:
-        keyboard += [[InlineKeyboardButton("Моё расписание", callback_data="open_schedule",style="primary")]]
+        keyboard += [[InlineKeyboardButton("Моё расписание", callback_data="open_schedule",style="success")]]
     else:
-        keyboard += [[InlineKeyboardButton("Добавить расписание", callback_data="start_schedule",style="primary")]]
+        keyboard += [[InlineKeyboardButton("Добавить расписание", callback_data="start_schedule",style="success")]]
 
     
     markup = InlineKeyboardMarkup(keyboard)
     query = update.callback_query
+    schedule_message_id = context.user_data.get("schedule_message_id")
+    if (
+        query
+        and query.message
+        and query.message.message_id == schedule_message_id
+    ):
+        context.user_data.pop("schedule_message_id", None)
+
     preserve_callback_message = context.user_data.pop("preserve_callback_message", False)
     if query and query.data[-1] != "." and not preserve_callback_message:
         await query.edit_message_text(
