@@ -345,13 +345,15 @@ class ScheduleAddedHonestyTests(unittest.IsolatedAsyncioTestCase):
             "get_schedule_items",
             new=AsyncMock(return_value=rows),
         ), patch.object(
+            schedule_handlers, "open_schedule", new=AsyncMock(return_value=TEMPLES)
+        ) as opened, patch.object(
             schedule_handlers, "main_menu", new=AsyncMock(return_value=MAIN_MENU)
-        ):
+        ) as menu:
             state = await schedule_handlers.schedule_added(update, context)
 
-        self.assertEqual(state, MAIN_MENU)
-        text = update.effective_message.reply_text.await_args.args[0]
-        self.assertIn("успешно", text)
+        self.assertEqual(state, TEMPLES)
+        self.assertEqual(opened.await_count, 1)
+        self.assertEqual(menu.await_count, 0)
 
 
 if __name__ == "__main__":
