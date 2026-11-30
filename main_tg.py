@@ -213,6 +213,7 @@ def build_conversation_handler() -> ConversationHandler:
                 # сначала заходить в «Добавить расписание».
                 MessageHandler(filters.PHOTO, handle_photo),
                 CallbackQueryHandler(open_topics, pattern="topic_start"),
+                CallbackQueryHandler(manual_add, pattern=r"^manual_add$"),
                 CallbackQueryHandler(select_day, pattern=r"^tday:(1|2|all)$"),
                 CallbackQueryHandler(select_subject, pattern=r"^tsubj:\d+$"),
                 CallbackQueryHandler(
@@ -282,6 +283,7 @@ def build_conversation_handler() -> ConversationHandler:
             ],
             SETTINGS: [
                 CallbackQueryHandler(settings, pattern=r"^settings(_menu)?$"),
+                CallbackQueryHandler(manual_add, pattern=r"^manual_add$"),
                 CallbackQueryHandler(change_class, pattern="change_class"),
                 CallbackQueryHandler(start_schedule, pattern="start_schedule"),
                 CallbackQueryHandler(open_schedule, pattern="open_schedule"),
@@ -333,6 +335,7 @@ def build_conversation_handler() -> ConversationHandler:
             TEMPLES: [
                 MessageHandler(filters.PHOTO, handle_photo),
                 CallbackQueryHandler(schedule_added, pattern="schedule_added"),
+                CallbackQueryHandler(manual_add, pattern=r"^manual_add$"),
                 CallbackQueryHandler(
                     open_subject_study, pattern=r"^subj_study:\d+$"
                 ),
