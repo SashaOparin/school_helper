@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import Mapping
@@ -67,16 +68,26 @@ def _env_or_default(name: str, default: str) -> str:
     return value if value is not None else default
 
 
+logger = logging.getLogger(__name__)
+
+# Провайдер выбирается окружением; неизвестное значение безопасно ведёт к Kimi.
+_PROVIDER = _env_or_default("LLM_PROVIDER", "kimi").strip().lower()
+if _PROVIDER not in {"kimi", "openai"}:
+    logger.warning("Недопустимое значение LLM_PROVIDER; используется kimi")
+    _PROVIDER = "kimi"
+LLM_PROVIDER: str = _PROVIDER
+
 # Имена моделей можно переопределить через окружение или .env.
-# Провайдер — Kimi (OpenAI-совместимый chat/completions), модель поддерживает
-# и текст, и зрение. Распознавания аудио у провайдера нет, поэтому MODEL_STT
-# по умолчанию пуст: голосовые сообщения отключены до настройки STT.
-MODEL_TEXT: str = _env_or_default("MODEL_TEXT", "kimi-for-coding")
-MODEL_VISION: str = _env_or_default("MODEL_VISION", "kimi-for-coding")
+# Оба провайдера используют OpenAI-совместимый chat/completions; модель Kimi
+# поддерживает и текст, и зрение. Распознавания аудио по умолчанию нет.
+_DEFAULT_MODEL = "gpt-5-mini" if LLM_PROVIDER == "openai" else "kimi-for-coding"
+MODEL_TEXT: str = _env_or_default("MODEL_TEXT", _DEFAULT_MODEL)
+MODEL_VISION: str = _env_or_default("MODEL_VISION", _DEFAULT_MODEL)
 MODEL_STT: str = _env_or_default("MODEL_STT", "")
 
-# Адрес OpenAI-совместимого API Kimi.
+# Адреса OpenAI-совместимых API.
 KIMI_BASE_URL: str = _env_or_default("KIMI_BASE_URL", "https://api.kimi.ai/coding/v1")
+OPENAI_BASE_URL: str = _env_or_default("OPENAI_BASE_URL", "https://api.openai.com/v1")
 
 # Ключ берётся только из окружения: в файле нет ни значения, ни значения
 # по умолчанию. Обязательность проверяет require_kimi_key().

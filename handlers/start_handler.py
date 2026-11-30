@@ -109,6 +109,7 @@ def _subject_card_markup(
                         callback_data=f"restore_subject:{subject_id}",
                     )
                 ],
+                [InlineKeyboardButton("Назад", callback_data="open_schedule")],
             ]
         )
     return InlineKeyboardMarkup(
@@ -133,6 +134,7 @@ def _subject_card_markup(
                     callback_data="request_subject_deletion",
                 )
             ],
+            [InlineKeyboardButton("Назад", callback_data="open_schedule")],
         ]
     )
 

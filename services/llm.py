@@ -1,10 +1,10 @@
 """Единственная точка обращения бота к модели.
 
-Провайдер — Kimi: OpenAI-совместимый ``chat/completions`` с моделью
-``kimi-for-coding`` (текст и зрение). Клиент создаётся только здесь;
+Провайдер выбирается через ``LLM_PROVIDER``: Kimi или OpenAI используют
+OpenAI-совместимый ``chat/completions``. Клиент создаётся только здесь;
 обработчики вызывают :func:`ask` и :func:`ask_image`.
 
-Особенности провайдера, учтённые в слое:
+Особенности Kimi, учтённые в слое:
 
 * модель тратит заметную часть ответа на reasoning, поэтому ``max_tokens``
   меньше 800 почти всегда даёт пустой ``content`` — значение поднимается
@@ -24,7 +24,15 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from config.settings import KIMI_BASE_URL, MODEL_TEXT, MODEL_VISION, require_kimi_key
+from config.settings import (
+    KIMI_BASE_URL,
+    LLM_PROVIDER,
+    MODEL_TEXT,
+    MODEL_VISION,
+    OPENAI_BASE_URL,
+    require_kimi_key,
+    require_openai_key,
+)
 from services import web
 
 logger = logging.getLogger(__name__)
@@ -83,34 +91,48 @@ class LLMError(Exception):
 
 
 _client: AsyncOpenAI | None = None
+_client_cache_key: tuple[str, str, str] | None = None
 
 
 def _api_error(exc: BaseException) -> LLMError:
     """Обернуть исключение провайдера, не раскрывая ключ и тело запроса."""
-    return LLMError(f"Ошибка обращения к Kimi API: {type(exc).__name__}")
+    provider_name = "OpenAI" if LLM_PROVIDER == "openai" else "Kimi"
+    return LLMError(f"Ошибка обращения к {provider_name} API: {type(exc).__name__}")
 
 
 def get_client() -> AsyncOpenAI:
-    """Вернуть (и при первом вызове создать) клиент Kimi.
+    """Вернуть клиент выбранного провайдера, создав его при первом вызове.
 
     Ключ читается в момент вызова: при импорте модуля его может ещё не быть.
+    Смена провайдера, адреса или ключа создаёт новый клиент вместо старого кэша.
     """
-    global _client
+    global _client, _client_cache_key
+
+    if LLM_PROVIDER == "openai":
+        key_name = "OPENAI_API_KEY"
+        require_key = require_openai_key
+        base_url = OPENAI_BASE_URL
+    else:
+        key_name = "KIMI_API_KEY"
+        require_key = require_kimi_key
+        base_url = KIMI_BASE_URL
 
     try:
-        api_key = require_kimi_key()
+        api_key = require_key()
     except RuntimeError:
         raise LLMError(
-            "Не задана обязательная переменная окружения KIMI_API_KEY."
+            f"Не задана обязательная переменная окружения {key_name}."
         ) from None
 
-    if _client is None:
+    cache_key = (LLM_PROVIDER, base_url, api_key)
+    if _client is None or _client_cache_key != cache_key:
         _client = AsyncOpenAI(
-            base_url=KIMI_BASE_URL,
+            base_url=base_url,
             api_key=api_key,
             timeout=90,
             max_retries=1,
         )
+        _client_cache_key = cache_key
     return _client
 
 
@@ -132,6 +154,13 @@ def _effective_max_tokens(max_tokens: int) -> int:
     return max(int(max_tokens), MIN_MAX_TOKENS)
 
 
+def _token_limit_kwargs(max_tokens: int) -> dict[str, int]:
+    """Передать лимит в параметре, поддерживаемом выбранным провайдером."""
+    if LLM_PROVIDER == "openai":
+        return {"max_completion_tokens": max_tokens}
+    return {"max_tokens": max_tokens}
+
+
 async def ask(
     system: str,
     user: str,
@@ -141,12 +170,13 @@ async def ask(
 ) -> str:
     """Текстовый запрос к модели; возвращает только ответ, без reasoning.
 
-    ``temperature`` не передаётся: провайдер принимает только 1.0 и отвечает
+    ``temperature`` не передаётся: Kimi принимает только 1.0 и отвечает
     ``invalid temperature`` на любое другое значение.
 
-    ``reasoning_effort="low"`` — экономия: на замере 29.11.2026 ответ той же
-    длины стоил 117 токенов вместо 228 (размышления 17 вместо 127). Для сложных
-    задач можно передать ``None`` — тогда параметр не отправляется.
+    ``reasoning_effort="low"`` передаётся только Kimi — экономия: на замере
+    29.11.2026 ответ той же длины стоил 117 токенов вместо 228 (размышления 17
+    вместо 127). Для сложных задач можно передать ``None`` — тогда параметр не
+    отправляется.
 
     Если модель всё равно потратила лимит на reasoning и вернула пустой content,
     запрос повторяется с удвоенным лимитом (не больше двух попыток).
@@ -154,7 +184,7 @@ async def ask(
     client = get_client()
     attempt_limit = _effective_max_tokens(max_tokens)
     extra = {}
-    if reasoning_effort:
+    if reasoning_effort and LLM_PROVIDER == "kimi":
         extra["reasoning_effort"] = reasoning_effort
     for attempt in range(2):
         try:
@@ -164,7 +194,7 @@ async def ask(
                     {"role": "system", "content": system},
                     {"role": "user", "content": user},
                 ],
-                max_tokens=attempt_limit,
+                **_token_limit_kwargs(attempt_limit),
                 **extra,
             )
         except Exception as exc:  # noqa: BLE001 — сеть, API, таймаут, лимиты
@@ -210,7 +240,7 @@ async def ask_image(
                     ],
                 },
             ],
-            max_tokens=_effective_max_tokens(max_tokens),
+            **_token_limit_kwargs(_effective_max_tokens(max_tokens)),
         )
     except Exception as exc:  # noqa: BLE001 — сеть, API, таймаут, лимиты
         raise _api_error(exc) from None
@@ -288,7 +318,7 @@ async def ask_with_tools(
             response = await client.chat.completions.create(
                 model=MODEL_TEXT,
                 messages=messages,
-                max_tokens=_effective_max_tokens(max_tokens),
+                **_token_limit_kwargs(_effective_max_tokens(max_tokens)),
                 tools=TOOLS_SCHEMA,
             )
             message = response.choices[0].message
