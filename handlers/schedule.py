@@ -40,20 +40,17 @@ NO_LESSONS_TEXT = (
 async def schedule_added(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Завершить загрузку, но не рапортовать об успехе при пустой базе."""
     query = update.callback_query
-    if query:
-        await safe_answer(query)
-
     lessons = await get_schedule_items(update.effective_user.id)
     if not lessons:
         if query is not None:
+            await safe_answer(query)
             return await _show_schedule_upload(query, text=NO_LESSONS_TEXT)
         await update.effective_message.reply_text(NO_LESSONS_TEXT)
         return TEMPLES
 
-    await update.effective_message.reply_text(
-        "Расписание успешно добавлено в базу данных."
-    )
-    return await main_menu(update, context)
+    if query:
+        await safe_answer(query, "Расписание сохранено")
+    return await open_schedule(update, context, answer=False)
 
 
 async def start_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
