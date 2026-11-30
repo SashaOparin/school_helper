@@ -1,5 +1,3 @@
-from openai import AsyncOpenAI
-
 from maxapi.context import MemoryContext
 from maxapi.types import MessageCallback, MessageCreated
 from maxapi.types.attachments.buttons import CallbackButton
@@ -7,6 +5,7 @@ from maxapi.utils.inline_keyboard import InlineKeyboardBuilder
 
 from max_handlers.main_menu_handlers import build_back_menu
 from max_handlers.max_states import MaxStates
+from services import llm
 
 
 # Вход в подготовку к контрольной
@@ -29,26 +28,19 @@ async def hp_kontrol(event: MessageCreated, context: MemoryContext):
     m_text = (event.message.body.text or "").strip()
     data = await context.get_data()
     class_user = data.get("class_user", "")
-    client = AsyncOpenAI()
 
     await event.message.answer("Создаю вопросы для контрольной")
-    response = await client.responses.create(
-        model="gpt-5-mini",
-        input=[
-            {
-                "role": "developer",
-                "content": (
-                    f"Ты ассистент школьника {class_user} класса, {m_text} вот тема и предмет по которому будет контрольная ученика."
-                    "Cоставь достаточное количество вопросов ((старайся что бы их было как можно меньше,желательно около 20) НЕ ВТЫКАЙ 2 ВОПРОСА В 1),"
-                    "что бы если он знал ответы на них с высокой долей вероятности получил 5 за контрольную."
-                    "В ответе дай список вопросов в формате:вопрос1;вопрос2.НЕ ВКОЕМ СЛУЧАЕ НЕ ПИШИ ПУСТЫХ ПУНКТОВ. "
-                    "Пиши только вопросы, ничего кроме них не пиши.В ОТВЕТЕ НЕ БОЛЬШЕ ЧЕМ 1024 СИМВОЛОВ ПИШИ."
-                ),
-            },
-        ],
+    question_text = await llm.ask(
+        system=(
+            f"Ты ассистент школьника {class_user} класса. "
+            "Cоставь достаточное количество вопросов ((старайся что бы их было как можно меньше,желательно около 20) НЕ ВТЫКАЙ 2 ВОПРОСА В 1),"
+            "что бы если он знал ответы на них с высокой долей вероятности получил 5 за контрольную."
+            "В ответе дай список вопросов в формате:вопрос1;вопрос2.НЕ ВКОЕМ СЛУЧАЕ НЕ ПИШИ ПУСТЫХ ПУНКТОВ. "
+            "Пиши только вопросы, ничего кроме них не пиши.В ОТВЕТЕ НЕ БОЛЬШЕ ЧЕМ 1024 СИМВОЛОВ ПИШИ."
+        ),
+        user=f"{m_text} вот тема и предмет по которому будет контрольная ученика.",
+        max_tokens=1500,
     )
-
-    question_text = response.output_text
     question_of_kontrol = question_text.split(";")
 
     text = "Вот вопросы для контрольной:\n"
@@ -59,22 +51,16 @@ async def hp_kontrol(event: MessageCreated, context: MemoryContext):
     await event.message.answer(text)
 
     await event.message.answer("Создаю ответы")
-    response = await client.responses.create(
-        model="gpt-5-mini",
-        input=[
-            {
-                "role": "developer",
-                "content": (
-                    f"Ты ассистент школьника {class_user} класса,дай ответы на эти вопросы: {question_text}."
-                    "Пиши только ответы(СТАРАЙСЯ ЧТОБЫ БЫЛО ПОНЯТНО, НО КРАТКО), ничего кроме них не пиши."
-                    "Ответы пиши в формате 1. ####, новая строка 2. #### и так далее."
-                    "В ОТВЕТЕ НЕ БОЛЬШЕ ЧЕМ 1024 СИМВОЛОВ ПИШИ.Пиши грамотно, без любых ошибок."
-                ),
-            },
-        ],
+    answer_text = await llm.ask(
+        system=(
+            f"Ты ассистент школьника {class_user} класса. "
+            "Пиши только ответы(СТАРАЙСЯ ЧТОБЫ БЫЛО ПОНЯТНО, НО КРАТКО), ничего кроме них не пиши."
+            "Ответы пиши в формате 1. ####, новая строка 2. #### и так далее."
+            "В ОТВЕТЕ НЕ БОЛЬШЕ ЧЕМ 1024 СИМВОЛОВ ПИШИ.Пиши грамотно, без любых ошибок."
+        ),
+        user=f"Дай ответы на эти вопросы: {question_text}",
+        max_tokens=1600,
     )
-
-    answer_text = response.output_text
     await context.update_data(kontrol_answers=answer_text)
     await context.set_state(MaxStates.get_kontrol_answer)
 

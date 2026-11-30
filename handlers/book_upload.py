@@ -1,0 +1,670 @@
+"""Загрузка PDF учебника, статус распознавания и список «Мои учебники»."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import logging
+from pathlib import Path
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TelegramError
+from telegram.ext import ContextTypes
+
+from config.states import BOOK_PDF, BOOK_TOC
+from db import textbook_crud
+from handlers.ui import safe_answer, safe_edit
+from services import book_to_md, textbook_recognition
+from services.book_store import delete_book_files, list_user_books, save_pdf
+from services.file_guard import UNCHECKED_REASON, validate_pdf_bytes
+
+logger = logging.getLogger(__name__)
+
+# Bot API не отдаёт ботам файлы больше 20 МБ, даже если Telegram
+# принимает документ от ученика.
+TELEGRAM_FILE_LIMIT = 20 * 1024 * 1024
+
+BOOK_PDF_LIMIT_TEXT = (
+    f"PDF до {TELEGRAM_FILE_LIMIT // (1024 * 1024)} МБ — это ограничение Telegram. "
+    "Если файл больше, сожмите или разбейте на части."
+)
+BOOK_PDF_TOO_LARGE_TEXT = f"Файл не принят.\n{BOOK_PDF_LIMIT_TEXT}"
+BOOK_PDF_REJECTED_TEXT = (
+    "Файл не похож на обычный учебник PDF: {reason}. Пришлите другой файл."
+)
+BOOK_PDF_TEXT = (
+    "Загрузка учебника.\n\n"
+    "Пришли PDF учебника одним документом, затем — фото оглавления.\n"
+    f"{BOOK_PDF_LIMIT_TEXT}"
+)
+BOOK_TOC_TEXT = (
+    "Пришли фото оглавления учебника.\n"
+    "Темы будут распознаны и сохранены в порядке оглавления."
+)
+BOOK_RECOGNIZING_TEXT = (
+    "Подождите, ваш учебник распознаётся (это может занять несколько минут). "
+    "Приходите после распознавания — или пришлите другую версию PDF с текстом."
+)
+BOOK_LIST_EMPTY_TEXT = (
+    "Учебников пока нет.\n"
+    "Загрузите PDF — он появится здесь вместе со статусом распознавания."
+)
+
+# Сильные ссылки на фоновые задачи: иначе сборщик мусора может их снять.
+_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
+
+def _markup(rows: list[list[InlineKeyboardButton]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(rows)
+
+
+def _back_markup() -> InlineKeyboardMarkup:
+    return _markup(
+        [
+            [InlineKeyboardButton("Мои учебники", callback_data="book_list")],
+            [InlineKeyboardButton("Назад", callback_data="settings_menu")],
+        ]
+    )
+
+
+def _limit_markup() -> InlineKeyboardMarkup:
+    """Кнопки отказа по размеру файла."""
+    return _markup(
+        [
+            [
+                InlineKeyboardButton("Назад", callback_data="settings_menu"),
+                InlineKeyboardButton("В меню", callback_data="main_menu"),
+            ]
+        ]
+    )
+
+
+def _pdf_ready_markup() -> InlineKeyboardMarkup:
+    return _markup(
+        [
+            [
+                InlineKeyboardButton(
+                    "Загрузить оглавление (фото)", callback_data="book_toc"
+                )
+            ],
+            [
+                InlineKeyboardButton("Мои учебники", callback_data="book_list"),
+                InlineKeyboardButton("Готово", callback_data="book_done"),
+            ],
+            [InlineKeyboardButton("Назад", callback_data="settings_menu")],
+        ]
+    )
+
+
+def _recognizing_markup() -> InlineKeyboardMarkup:
+    return _markup(
+        [
+            [
+                InlineKeyboardButton("Мои учебники", callback_data="book_list"),
+                InlineKeyboardButton("Готово", callback_data="book_done"),
+            ],
+            [InlineKeyboardButton("Назад", callback_data="settings_menu")],
+        ]
+    )
+
+
+def _toc_back_markup() -> InlineKeyboardMarkup:
+    return _markup(
+        [[InlineKeyboardButton("Назад", callback_data="book_start")]]
+    )
+
+
+def _toc_ready_markup() -> InlineKeyboardMarkup:
+    return _markup(
+        [
+            [InlineKeyboardButton("Готово", callback_data="book_done")],
+            [InlineKeyboardButton("Назад", callback_data="book_start")],
+        ]
+    )
+
+
+async def _send_or_edit(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    markup: InlineKeyboardMarkup,
+) -> None:
+    query = update.callback_query
+    if query is not None:
+        await safe_answer(query)
+        await safe_edit(query, text=text, reply_markup=markup)
+    else:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=text,
+            reply_markup=markup,
+        )
+
+
+async def start_book_upload(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    """Показать экран приёма PDF учебника."""
+    await _send_or_edit(update, context, BOOK_PDF_TEXT, _back_markup())
+    return BOOK_PDF
+
+
+async def _convert_textbook(pdf_path: Path) -> dict | None:
+    """Создать <имя PDF>.md рядом с PDF; ошибка не отменяет загрузку."""
+    try:
+        converted = await book_to_md.convert(pdf_path, pdf_path.parent)
+        generated_path = Path(str(converted.get("md_path") or ""))
+        md_path = pdf_path.with_suffix(".md")
+        if generated_path != md_path and generated_path.is_file():
+            generated_path.replace(md_path)
+        if md_path.is_file():
+            converted["md_path"] = str(md_path)
+        return converted
+    except (OSError, RuntimeError, ValueError):
+        logger.warning("Не удалось подготовить текст учебника", exc_info=True)
+        return None
+
+
+async def _recognize_book(textbook_id: int | None, pdf_path: Path) -> None:
+    """Фоновое распознавание PDF: статус processing → ready либо error."""
+    try:
+        converted = await _convert_textbook(pdf_path)
+        ready = bool(converted) and int(converted.get("chars") or 0) > 0
+        if textbook_id is not None:
+            await textbook_crud.set_status(
+                textbook_id,
+                textbook_crud.STATUS_READY
+                if ready
+                else textbook_crud.STATUS_ERROR,
+            )
+    except Exception:  # noqa: BLE001 — фоновая задача не должна падать молча
+        logger.exception("Не удалось распознать учебник %s", textbook_id)
+        if textbook_id is not None:
+            try:
+                await textbook_crud.set_status(
+                    textbook_id, textbook_crud.STATUS_ERROR
+                )
+            except Exception:  # noqa: BLE001
+                logger.warning("Не удалось записать статус ошибки", exc_info=True)
+
+
+def _spawn(context: ContextTypes.DEFAULT_TYPE, coroutine) -> None:
+    """Запустить корутину в фоне, сохранив ссылку на задачу."""
+    application = getattr(context, "application", None)
+    create_task = getattr(application, "create_task", None)
+    if callable(create_task):
+        create_task(coroutine)
+        return
+    task = asyncio.create_task(coroutine)
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
+def _book_subject(context: ContextTypes.DEFAULT_TYPE) -> str:
+    subject = (
+        context.user_data.get("book_subject")
+        or context.user_data.get("subject")
+        or ""
+    )
+    return " ".join(str(subject).split())
+
+
+def _book_title(filename: str, subject: str) -> str:
+    title = " ".join(Path(filename or "").stem.split())
+    title = title or subject or "Учебник"
+    return title[:120]
+
+
+async def _attach_textbook(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    pdf_info: dict,
+    filename: str,
+) -> int:
+    """Привязать сохранённый PDF к учебнику ученика."""
+    user_id = update.effective_user.id
+    subject = _book_subject(context)
+    local_path = str(pdf_info.get("path") or "")
+    title = _book_title(filename, subject)
+
+    book = None
+    existing_id = context.user_data.get("book_textbook_id")
+    if existing_id is not None:
+        candidate = await textbook_crud.get_textbook(user_id, int(existing_id))
+        if candidate is not None and (
+            not candidate.get("local_path")
+            or candidate.get("local_path") == local_path
+        ):
+            book = candidate
+
+    if book is None:
+        for candidate in await textbook_crud.get_textbooks(user_id):
+            same_file = bool(local_path) and candidate.get("local_path") == local_path
+            empty_slot = (
+                bool(subject)
+                and candidate.get("subject") == subject
+                and not candidate.get("local_path")
+            )
+            if same_file or empty_slot:
+                book = candidate
+                break
+
+    if book is None:
+        textbook_id = await textbook_crud.add_textbook(
+            user_id,
+            {
+                "subject": subject,
+                "title": title,
+                "local_path": local_path,
+                "found_online": False,
+                "source_url": "",
+            },
+        )
+    else:
+        textbook_id = int(book["id"])
+        if local_path and book.get("local_path") != local_path:
+            await textbook_crud.set_textbook_path(textbook_id, local_path)
+
+    context.user_data["book_textbook_id"] = textbook_id
+    return textbook_id
+
+
+async def handle_book_document(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    """Скачать документ Telegram, сохранить PDF и сообщить статус распознавания."""
+    document = update.effective_message.document
+    if document is None:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_PDF_TEXT,
+            reply_markup=_back_markup(),
+        )
+        return BOOK_PDF
+
+    file_size = int(getattr(document, "file_size", None) or 0)
+    if file_size > TELEGRAM_FILE_LIMIT:
+        # Bot API всё равно не отдаст такой файл: не тратим попытку скачивания.
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_PDF_TOO_LARGE_TEXT,
+            reply_markup=_limit_markup(),
+        )
+        return BOOK_PDF
+
+    filename = document.file_name or "textbook.pdf"
+    data = b""
+    try:
+        telegram_file = await document.get_file()
+        data = bytes(await telegram_file.download_as_bytearray())
+    except (OSError, TelegramError):
+        logger.warning("Не удалось скачать PDF", exc_info=True)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Не удалось скачать или записать PDF. Попробуй ещё раз.",
+            reply_markup=_back_markup(),
+        )
+        return BOOK_PDF
+
+    if len(data) > TELEGRAM_FILE_LIMIT:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_PDF_TOO_LARGE_TEXT,
+            reply_markup=_limit_markup(),
+        )
+        return BOOK_PDF
+
+    # Файл приходит от ребёнка: до сохранения проверяем, что это обычный
+    # учебник, а не повреждённый документ со скриптами или вложениями.
+    try:
+        verdict = await asyncio.to_thread(validate_pdf_bytes, data)
+    except Exception:  # noqa: BLE001 — проверка не должна ронять обработчик
+        logger.warning("Проверка PDF завершилась ошибкой; размер %d байт", len(data))
+        verdict = {"ok": False, "reason": UNCHECKED_REASON}
+    if not verdict.get("ok"):
+        reason = str(verdict.get("reason") or UNCHECKED_REASON)
+        # В лог — только причина и размер: без имени файла и содержимого.
+        logger.warning("PDF не принят: %s; размер %d байт", reason, len(data))
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_PDF_REJECTED_TEXT.format(reason=reason),
+            reply_markup=_limit_markup(),
+        )
+        return BOOK_PDF
+
+    try:
+        result = await save_pdf(update.effective_user.id, filename, data)
+    except ValueError as error:
+        if len(data) > TELEGRAM_FILE_LIMIT:
+            text, markup = BOOK_PDF_TOO_LARGE_TEXT, _limit_markup()
+        else:
+            text, markup = f"Не удалось сохранить PDF: {error}", _back_markup()
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=text,
+            reply_markup=markup,
+        )
+        return BOOK_PDF
+    except (OSError, TelegramError):
+        logger.warning("Не удалось записать PDF", exc_info=True)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Не удалось скачать или записать PDF. Попробуй ещё раз.",
+            reply_markup=_back_markup(),
+        )
+        return BOOK_PDF
+
+    context.user_data["book_pdf"] = result
+    context.user_data["book_filename"] = filename
+    context.user_data.pop("book_topics_count", None)
+
+    pdf_path = Path(result["path"])
+    pages = int(result.get("pages") or 0)
+    text_pages = int(result.get("text_pages") or 0)
+
+    textbook_id: int | None = None
+    if pdf_path.is_file():
+        # Учебник попадает в «Мои учебники» только вместе с реальным файлом.
+        await textbook_crud.ensure_tables()
+        try:
+            textbook_id = await _attach_textbook(
+                update, context, result, filename
+            )
+        except Exception:  # noqa: BLE001 — файл уже сохранён, это главное
+            logger.exception("Не удалось сохранить учебник в базу")
+
+    if text_pages == 0:
+        # Текстового слоя нет вовсе: просим подождать и распознаём в фоне.
+        if textbook_id is not None:
+            await textbook_crud.set_status(
+                textbook_id, textbook_crud.STATUS_PROCESSING
+            )
+        _spawn(context, _recognize_book(textbook_id, pdf_path))
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_RECOGNIZING_TEXT,
+            reply_markup=_recognizing_markup(),
+        )
+        return BOOK_PDF
+
+    if text_pages == pages:
+        converted = await _convert_textbook(pdf_path)
+        if textbook_id is not None:
+            await textbook_crud.set_status(
+                textbook_id, textbook_crud.STATUS_READY
+            )
+        if converted is not None:
+            text = f"Учебник сохранён: {pages} страниц; текст готов."
+        else:
+            text = (
+                f"Учебник сохранён: {pages} страниц; "
+                "текст будет подготовлен при выборе темы."
+            )
+    else:
+        if textbook_id is not None:
+            await textbook_crud.set_status(
+                textbook_id, textbook_crud.STATUS_PROCESSING
+            )
+        _spawn(context, _recognize_book(textbook_id, pdf_path))
+        text = (
+            f"Учебник сохранён: {pages} страниц; текст распознаётся.\n"
+            "Распознаю страницы без текста, это займёт время. "
+            "Статус — в «Мои учебники»."
+        )
+
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text=text,
+        reply_markup=_pdf_ready_markup(),
+    )
+    return BOOK_PDF
+
+
+async def upload_toc_prompt(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    """Перевести сценарий в состояние приёма фотографии оглавления."""
+    await _send_or_edit(update, context, BOOK_TOC_TEXT, _toc_back_markup())
+    return BOOK_TOC
+
+
+async def _textbook_for_topics(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Найти учебник по предмету либо создать его и привязать локальный PDF."""
+    user_id = update.effective_user.id
+    subject = _book_subject(context)
+    pdf_info = context.user_data.get("book_pdf") or {}
+    local_path = str(pdf_info.get("path") or "")
+
+    textbook_id = context.user_data.get("book_textbook_id")
+    if textbook_id is not None:
+        return int(textbook_id)
+
+    textbook = await textbook_crud.get_textbook_by_subject(user_id, subject)
+    if textbook is None:
+        filename = str(context.user_data.get("book_filename") or "")
+        title = Path(filename).stem or subject or "Учебник"
+        textbook_id = await textbook_crud.add_textbook(
+            user_id,
+            {
+                "subject": subject,
+                "title": title,
+                "local_path": local_path,
+                "found_online": False,
+                "source_url": "",
+            },
+        )
+    else:
+        textbook_id = int(textbook["id"])
+        if local_path and textbook.get("local_path") != local_path:
+            await textbook_crud.set_textbook_path(textbook_id, local_path)
+
+    context.user_data["book_textbook_id"] = textbook_id
+    return textbook_id
+
+
+async def handle_toc_photo(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    """Распознать фото оглавления и сохранить темы текущего учебника."""
+    photos = update.effective_message.photo
+    if not photos:
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_TOC_TEXT,
+            reply_markup=_toc_back_markup(),
+        )
+        return BOOK_TOC
+
+    try:
+        telegram_file = await photos[-1].get_file()
+        image_bytes = await telegram_file.download_as_bytearray()
+    except TelegramError:
+        logger.warning("Не удалось скачать фото оглавления", exc_info=True)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Не удалось скачать фото. Попробуй ещё раз.",
+            reply_markup=_toc_back_markup(),
+        )
+        return BOOK_TOC
+
+    encoded = base64.b64encode(image_bytes).decode("ascii")
+    image_data_url = f"data:image/jpeg;base64,{encoded}"
+    try:
+        topics = await textbook_recognition.recognize_toc(image_data_url)
+    except ValueError:
+        logger.warning("Не удалось распознать оглавление", exc_info=True)
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text="Не удалось распознать оглавление. Пришли более чёткое фото.",
+            reply_markup=_toc_back_markup(),
+        )
+        return BOOK_TOC
+
+    await textbook_crud.ensure_tables()
+    textbook_id = await _textbook_for_topics(update, context)
+    titles = [str(topic["title"]) for topic in topics]
+    await textbook_crud.add_topics(textbook_id, titles)
+    context.user_data["book_topics_count"] = len(titles)
+
+    await context.bot.send_message(
+        chat_id=update.effective_chat.id,
+        text=f"Оглавление сохранено: {len(titles)} тем.",
+        reply_markup=_toc_ready_markup(),
+    )
+    return BOOK_TOC
+
+
+def _short(text: object, limit: int = 60) -> str:
+    value = " ".join(str(text or "").split())
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+async def _book_list_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
+    """Текст и клавиатура экрана «Мои учебники»."""
+    books = await list_user_books(user_id)
+    if not books:
+        return BOOK_LIST_EMPTY_TEXT, _markup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "Загрузить учебник", callback_data="book_start"
+                    )
+                ],
+                [InlineKeyboardButton("Назад", callback_data="settings_menu")],
+            ]
+        )
+
+    lines = ["📚 Мои учебники", ""]
+    rows: list[list[InlineKeyboardButton]] = []
+    for number, book in enumerate(books, start=1):
+        subject = _short(book["subject"], 40) or "Без предмета"
+        title = _short(book["title"], 60) or "Без названия"
+        lines.append(f"{number}. {subject} — {title}")
+        details = [book["size_text"], book["date_text"], book["status_text"]]
+        if not book["exists"]:
+            details.append("файл не найден")
+        lines.append("   " + " · ".join(detail for detail in details if detail))
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    f"Удалить {number}: {str(book.get('subject') or 'учебник')[:18]}",
+                    callback_data=f"book_del:{book['id']}",
+                )
+            ]
+        )
+    rows.append([InlineKeyboardButton("Обновить", callback_data="book_list")])
+    rows.append(
+        [InlineKeyboardButton("Загрузить ещё", callback_data="book_start")]
+    )
+    rows.append([InlineKeyboardButton("Назад", callback_data="settings_menu")])
+    return "\n".join(lines), _markup(rows)
+
+
+def _callback_id(data: str | None, prefix: str) -> int | None:
+    raw = str(data or "")
+    if not raw.startswith(prefix):
+        return None
+    try:
+        return int(raw[len(prefix) :])
+    except ValueError:
+        return None
+
+
+async def show_my_books(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Показать список загруженных PDF ученика."""
+    text, markup = await _book_list_view(update.effective_user.id)
+    await _send_or_edit(update, context, text, markup)
+    return BOOK_PDF
+
+
+async def confirm_book_delete(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    """Спросить подтверждение удаления учебника."""
+    query = update.callback_query
+    await safe_answer(query)
+    user_id = update.effective_user.id
+    textbook_id = _callback_id(query.data, "book_del:")
+    book = (
+        await textbook_crud.get_textbook(user_id, textbook_id)
+        if textbook_id is not None
+        else None
+    )
+
+    if book is None:
+        text, markup = await _book_list_view(user_id)
+        await safe_edit(
+            query,
+            text=f"Учебник не найден.\n\n{text}",
+            reply_markup=markup,
+        )
+        return BOOK_PDF
+
+    title = _short(book.get("title") or "Без названия", 80)
+    topics = await textbook_crud.get_topics(textbook_id)
+    text = (
+        f"Удалить учебник «{title}»?\n\n"
+        f"Будут удалены PDF-файл, темы ({len(topics)}) и прогресс по ним. "
+        "Это действие нельзя отменить."
+    )
+    markup = _markup(
+        [
+            [
+                InlineKeyboardButton(
+                    "Да, удалить", callback_data=f"book_del_yes:{textbook_id}"
+                )
+            ],
+            [InlineKeyboardButton("Отмена", callback_data="book_del_cancel")],
+        ]
+    )
+    await safe_edit(query, text=text, reply_markup=markup)
+    return BOOK_PDF
+
+
+async def delete_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Удалить учебник ученика: файлы, запись, темы и прогресс."""
+    query = update.callback_query
+    await safe_answer(query)
+    user_id = update.effective_user.id
+    textbook_id = _callback_id(query.data, "book_del_yes:")
+
+    note = "Учебник не найден или уже удалён."
+    if textbook_id is not None:
+        book = await textbook_crud.get_textbook(user_id, textbook_id)
+        files_removed = await delete_book_files(user_id, textbook_id)
+        deleted = await textbook_crud.delete_textbook(user_id, textbook_id)
+        if deleted:
+            title = _short((book or {}).get("title") or "", 80)
+            note = f"Учебник «{title}» удалён." if title else "Учебник удалён."
+            if not files_removed:
+                logger.warning("Файлы учебника %s не были удалены", textbook_id)
+
+    text, markup = await _book_list_view(user_id)
+    await safe_edit(
+        query,
+        text=f"{note}\n\n{text}",
+        reply_markup=markup,
+    )
+    return BOOK_PDF
+
+
+async def cancel_book_delete(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+):
+    """Вернуться к списку без удаления."""
+    await show_my_books(update, context)
+    return BOOK_PDF
+
+
+async def book_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Завершить настройку и вернуться в «Настройки»."""
+    for key in (
+        "book_pdf",
+        "book_filename",
+        "book_textbook_id",
+        "book_topics_count",
+    ):
+        context.user_data.pop(key, None)
+    from handlers.main_menu_handlers import settings
+
+    return await settings(update, context)

@@ -38,7 +38,8 @@ async def get_users_class(event: MessageCreated, context: MemoryContext):
     class_user = (event.message.body.text or "").strip()
     user_id = event.message.sender.user_id
 
-    if class_user.isdigit() and int(class_user) <= 11:
+    allowed_classes = {str(n) for n in range(1, 12)}
+    if class_user in allowed_classes:
         class_num = int(class_user)
         await update_user(user_id, class_num)
         await context.update_data(class_user=class_num)

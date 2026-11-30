@@ -1,8 +1,17 @@
 .env
 .env_prod
+.env.*
+!.env.example
 bot_cache
 __pycache__
 lead.db
+*.db
+*.db.bak*
+lead.db.bak*
+storage/
+logs/
+docs/BACKLOG-USER.md
+docs/BACKLOG-USER-RAW.md
 test.ipynb
 test.py
 env
