@@ -1,8 +1,9 @@
-from openai import AsyncOpenAI
 import json
 from db.schedule_crud import get_schedule_items
 from zoneinfo import ZoneInfo
 from datetime import date, datetime
+
+from services import llm
 
 weekdays = [
     "понедельник",
@@ -26,10 +27,11 @@ def create_prompt(schedule_lst, user_prompt):
 
 async def get_assist_from_gpt(tg_id: int, user_prompt):
     """
-    Получает фотографию расписания и через механизм ИИ агента добавляет его в базу данных.
-    """
-    client = AsyncOpenAI()
+    Отвечает на вопрос ученика по его расписанию.
 
+    Ассистент работает только по данным расписания из базы: поиска в
+    интернете у провайдера нет.
+    """
     schedule_lst = await get_schedule_items(tg_id)
 
     day_order = {day: index for index, day in enumerate(weekdays)}
@@ -49,15 +51,9 @@ async def get_assist_from_gpt(tg_id: int, user_prompt):
 
     schedule_lst.sort(key=schedule_sort_key)
     prompt = create_prompt(schedule_lst, user_prompt)
-    messages = [
-        {"role": "system", "content": "Ты помощник по школьному расписанию."},
-        {"role": "user", "content": prompt},
-    ]
-
-    response = await client.responses.create(
-        model="gpt-6-luna",
-        input=messages,
-        reasoning={"effort": "medium"},
-        tools=[{"type": "web_search"}],
+    answer_text = await llm.ask(
+        "Ты помощник по школьному расписанию.",
+        prompt,
+        max_tokens=1200,
     )
-    
+    return answer_text

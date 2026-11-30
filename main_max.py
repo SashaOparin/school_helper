@@ -63,6 +63,12 @@ dp.message_callback.register(back, F.callback.payload == "back")
 
 
 async def main():
+    from pathlib import Path
+
+    runtime_dir = Path(__file__).resolve().parent / "runtime_max"
+    runtime_dir.mkdir(exist_ok=True)
+    os.chdir(runtime_dir)
+    await create_tables(None)
     await dp.start_polling(bot)
 
 
