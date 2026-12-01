@@ -889,11 +889,12 @@ async def open_schedule(
     subject_link_prefix = None
     time_link_prefix = None
     if bot_username:
+        domain = getattr(context, "bot_data", {}).get("deep_link_domain", "t.me")
         subject_link_prefix = html.escape(
-            f"https://t.me/{bot_username}?start=subject_", quote=True
+            f"https://{domain}/{bot_username}?start=subject_", quote=True
         )
         time_link_prefix = html.escape(
-            f"https://t.me/{bot_username}?start=time_", quote=True
+            f"https://{domain}/{bot_username}?start=time_", quote=True
         )
 
     parts = render_schedule(

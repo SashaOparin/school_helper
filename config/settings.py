@@ -95,12 +95,12 @@ KIMI_API_KEY: str | None = os.getenv("KIMI_API_KEY") or None
 
 
 def admin_ids() -> set[int]:
-    """Идентификаторы администраторов из ADMIN_IDS, разделённые запятыми/пробелами."""
+    """Вернуть ID администраторов из ADMIN_IDS, разделённых запятыми или пробелами."""
     raw_value = os.getenv("ADMIN_IDS", "")
     return {
         int(part)
         for part in raw_value.replace(",", " ").split()
-        if part.isdigit()
+        if part.removeprefix("-").isdecimal()
     }
 
 
