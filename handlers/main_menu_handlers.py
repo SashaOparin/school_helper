@@ -19,12 +19,9 @@ from db.users_crud import (
     set_first_name,
     update_user,
 )
-from handlers.job_reminder import reminder
 from handlers.nav import MENU, push
 from handlers.ui import clear_screen_photos, safe_answer, safe_edit
 import re
-from datetime import time
-from zoneinfo import  ZoneInfo
 from db.schedule_crud import get_schedule_items
 
 
@@ -140,17 +137,6 @@ async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         except Exception:  # noqa: BLE001 — убрать клавиатуру не критично
             pass
-    # Asia/Novosibirsk
-    job_name = f"job_{update.effective_user.id}"
-    if context.job_queue is not None:
-        jobs = context.job_queue.get_jobs_by_name(job_name)
-        if not jobs:
-            context.job_queue.run_daily(
-                reminder,
-                time(16, 0, tzinfo=ZoneInfo("Europe/Moscow")),
-                name=job_name,
-                user_id=update.effective_user.id,
-            )
     schedule_items = await get_schedule_items(update.effective_user.id)
     markup = inline_menu(bool(schedule_items))
     query = update.callback_query
