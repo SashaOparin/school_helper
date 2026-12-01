@@ -125,11 +125,6 @@ from handlers.schedule import (
     manual_cancel,
 )
 from config.states import EDITING_DESC
-# =====================================================================
-# .env — источник правды для бота: в окружении Hermes может висеть чужой TOKEN
-# (рабочий бот), из-за чего поллинг уходил не туда. Поэтому override=True.
-load_dotenv(override=True)
-
 # логирование
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -490,6 +485,8 @@ def register_handlers(application) -> ConversationHandler:
 
 
 if __name__ == "__main__":
+    # В окружении может висеть чужой TOKEN. Telegram берёт настройки из .env.
+    load_dotenv(override=True)
     application = (
         ApplicationBuilder()
         .token(os.getenv("TOKEN"))
