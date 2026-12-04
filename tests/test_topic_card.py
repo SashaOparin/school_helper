@@ -221,7 +221,7 @@ class NavBackTests(unittest.IsolatedAsyncioTestCase):
             any(text.startswith("Выберите, что вы хотите сделать") for text in sent_texts(context)),
             sent_texts(context),
         )
-        self.assertEqual(context.user_data.get("nav_stack", []), [])
+        self.assertEqual(context.user_data["nav_stack"], [{"screen": "menu"}])
 
     async def test_nav_back_edits_message_when_it_is_available(self):
         """Обычный callback по-прежнему правит сообщение, а не шлёт новое."""

@@ -17,6 +17,7 @@ from telegram.warnings import PTBUserWarning
 
 from config.states import (
     BOOK_PDF,
+    EDITING_DESC,
     GET_CLASS,
     GET_KONTROL_ANSWER,
     GET_VICTOR_ANSWER,
@@ -24,6 +25,7 @@ from config.states import (
     MAIN_MENU,
     SETTINGS,
     SUBJECTS_SETUP,
+    TEMPLES,
 )
 from handlers import gpt_handlers, topic_menu, trening_handlers, victorina_handlers
 
@@ -411,9 +413,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             await app.process_update(self.callback_update(app.bot, "mode:quiz:0"))
             self.assertEqual(conv._conversations.get((20, 10)), GET_VICTOR_ANSWER)
 
-            # Из экрана ответов викторины любой callback ловит get_ansver,
-            # поэтому холодный вход проверяем отдельно — как из старого меню.
-            conv._conversations.clear()
+            # Другие кнопки по теме доступны и во время викторины.
             await app.process_update(self.callback_update(app.bot, "mode:ktrl:0"))
             self.assertEqual(conv._conversations.get((20, 10)), GET_KONTROL_ANSWER)
 
@@ -513,10 +513,10 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             await app.process_update(self.callback_update(app.bot, "change_class"))
             self.assertEqual(conv._conversations.get((20, 10)), GET_CLASS)
 
-            # «Мои учебники» — глобальная кнопка, состояние ей не нужно.
-            conv._conversations.clear()
+            # «Мои учебники» переводят активный диалог в загрузку PDF.
             await app.process_update(self.callback_update(app.bot, "book_list"))
             self.assertEqual(books.await_count, 1)
+            self.assertEqual(conv._conversations.get((20, 10)), BOOK_PDF)
 
             conv._conversations.clear()
             await app.process_update(self.callback_update(app.bot, "book_start"))
@@ -526,6 +526,23 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         subjects.assert_awaited_once()
         change_class.assert_awaited_once()
         book_start.assert_awaited_once()
+
+    async def test_return_to_schedule_leaves_description_editing(self):
+        schedule = AsyncMock(return_value=TEMPLES)
+        save_description = AsyncMock(return_value=MAIN_MENU)
+        with (
+            patch.object(main_tg, "open_schedule", schedule),
+            patch.object(main_tg, "save_schedule_edit", save_description),
+        ):
+            app = self.build_app()
+            conv = main_tg.register_handlers(app)
+            conv._conversations[(20, 10)] = EDITING_DESC
+
+            await app.process_update(self.callback_update(app.bot, "open_schedule"))
+
+        schedule.assert_awaited_once()
+        save_description.assert_not_awaited()
+        self.assertEqual(conv._conversations.get((20, 10)), TEMPLES)
 
 
 if __name__ == "__main__":

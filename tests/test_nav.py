@@ -151,7 +151,7 @@ class GoBackTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, MAIN_MENU)
         self.assertIn("Выберите, что вы хотите сделать", last_text(update))
-        self.assertEqual(context.user_data.get("nav_stack", []), [])
+        self.assertEqual(context.user_data["nav_stack"], [{"screen": "menu"}])
 
     async def test_topic_screen_has_back_and_menu_buttons(self):
         update = callback_update("t:1")
@@ -167,7 +167,7 @@ class GoBackTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("mode:quiz:1", callbacks)
         self.assertEqual(context.user_data["nav_stack"][-1]["screen"], nav.TOPIC)
 
-    async def test_subjects_screen_has_back_and_menu_buttons(self):
+    async def test_subjects_screen_has_one_button_to_the_main_menu(self):
         update = callback_update("topic_start")
         context = callback_context()
         with (
@@ -182,7 +182,7 @@ class GoBackTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result, MAIN_MENU)
         callbacks = [button.callback_data for button in last_buttons(update)]
-        self.assertIn("nav_back", callbacks)
+        self.assertNotIn("nav_back", callbacks)
         self.assertIn("main_menu", callbacks)
         self.assertEqual(context.user_data["nav_stack"][-1]["screen"], nav.SUBJECTS)
 
@@ -261,6 +261,10 @@ class GoBackTests(unittest.IsolatedAsyncioTestCase):
                 "num_quest": 4,
                 "win": 4,
                 "wrong_answers": [],
+                "nav_stack": [
+                    {"screen": nav.TOPIC, "topic_index": 0},
+                    {"screen": nav.MODE, "mode": "quiz"},
+                ],
             }
         )
 

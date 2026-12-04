@@ -2,12 +2,12 @@ import asyncio
 import logging
 import re
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
 from config.states import GPT
 from db.users_crud import get_first_name
-from handlers.nav import go_back
+from handlers.nav import MENU, go_back, mode_exit_buttons, push
 from handlers.ui import safe_answer, safe_edit
 from handlers.victorina_handlers import (
     LLM_ERROR_TEXT,
@@ -73,14 +73,10 @@ async def handle_topic_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await safe_answer(query)
+    push(update, context, MENU)
+    context.user_data.pop("topic_title", None)
 
-    keyboard = [
-        [
-            InlineKeyboardButton("Назад", callback_data="back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ],
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
+    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
 
     await safe_edit(
         query,
@@ -200,13 +196,7 @@ async def generate_and_send_answer(
     message_history.append({"role": "assistant", "content": answer_text})
     context.user_data["message_history"] = message_history
 
-    keyboard = [
-        [
-            InlineKeyboardButton("Назад", callback_data="back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ]
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
+    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
 
     # Длинный ответ режем по абзацам, а не обрезаем на полуслове.
     limit = 3500
