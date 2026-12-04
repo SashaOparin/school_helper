@@ -1,6 +1,6 @@
 """Единственная точка обращения бота к модели.
 
-Провайдер выбирается через ``LLM_PROVIDER``: Kimi или OpenAI используют
+Провайдер выбирается через ``LLM_PROVIDER``: Kimi, OpenAI и OpenRouter используют
 OpenAI-совместимый ``chat/completions``. Клиент создаётся только здесь;
 обработчики вызывают :func:`ask` и :func:`ask_image`.
 
@@ -30,8 +30,10 @@ from config.settings import (
     MODEL_TEXT,
     MODEL_VISION,
     OPENAI_BASE_URL,
+    OPENROUTER_BASE_URL,
     require_kimi_key,
     require_openai_key,
+    require_openrouter_key,
 )
 from services import web
 
@@ -96,7 +98,7 @@ _client_cache_key: tuple[str, str, str] | None = None
 
 def _api_error(exc: BaseException) -> LLMError:
     """Обернуть исключение провайдера, не раскрывая ключ и тело запроса."""
-    provider_name = "OpenAI" if LLM_PROVIDER == "openai" else "Kimi"
+    provider_name = {"kimi": "Kimi", "openai": "OpenAI", "openrouter": "OpenRouter"}[LLM_PROVIDER]
     return LLMError(f"Ошибка обращения к {provider_name} API: {type(exc).__name__}")
 
 
@@ -108,7 +110,11 @@ def get_client() -> AsyncOpenAI:
     """
     global _client, _client_cache_key
 
-    if LLM_PROVIDER == "openai":
+    if LLM_PROVIDER == "openrouter":
+        key_name = "OPENROUTER_API_KEY"
+        require_key = require_openrouter_key
+        base_url = OPENROUTER_BASE_URL
+    elif LLM_PROVIDER == "openai":
         key_name = "OPENAI_API_KEY"
         require_key = require_openai_key
         base_url = OPENAI_BASE_URL
@@ -267,11 +273,16 @@ def _assistant_tool_message(message: Any, tool_calls: list[Any]) -> dict[str, An
             }
         )
     content = getattr(message, "content", None)
-    return {
+    assistant_message = {
         "role": "assistant",
         "content": content if isinstance(content, str) else None,
         "tool_calls": calls,
     }
+    if LLM_PROVIDER == "openrouter":
+        reasoning_details = getattr(message, "reasoning_details", None)
+        if reasoning_details:
+            assistant_message["reasoning_details"] = reasoning_details
+    return assistant_message
 
 
 async def _run_tool(name: str, arguments: str) -> str:

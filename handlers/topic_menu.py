@@ -380,6 +380,9 @@ async def _render_subjects(
         if book_id is None:
             continue
         title = book.get("subject") or book.get("title") or "Без предмета"
+        author = str(book.get("author") or "").strip()
+        if author:
+            title = f"{title} · {author}"
         keyboard.append(
             [
                 InlineKeyboardButton(

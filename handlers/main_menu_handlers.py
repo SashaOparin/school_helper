@@ -1,3 +1,6 @@
+import logging
+from sqlite3 import Error as SQLiteError
+
 from telegram import (
     Update,
     ReplyKeyboardRemove,
@@ -21,8 +24,11 @@ from db.users_crud import (
 )
 from handlers.nav import MENU, push
 from handlers.ui import clear_screen_photos, safe_answer, safe_edit
+from services.default_textbooks import give_default_books
 import re
 from db.schedule_crud import get_schedule_items
+
+logger = logging.getLogger(__name__)
 
 
 # --------------------------------------------------------
@@ -125,6 +131,11 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await give_default_books(update.effective_user.id)
+    except SQLiteError:
+        logger.warning("Не удалось выдать учебники по умолчанию", exc_info=True)
+
     await clear_screen_photos(context)
     # Убираем старую reply-клавиатуру, если она осталась в клиенте от прошлых версий.
     if not context.user_data.get("reply_kb_removed"):

@@ -72,15 +72,17 @@ logger = logging.getLogger(__name__)
 
 # Провайдер выбирается окружением; неизвестное значение безопасно ведёт к Kimi.
 _PROVIDER = _env_or_default("LLM_PROVIDER", "kimi").strip().lower()
-if _PROVIDER not in {"kimi", "openai"}:
+if _PROVIDER not in {"kimi", "openai", "openrouter"}:
     logger.warning("Недопустимое значение LLM_PROVIDER; используется kimi")
     _PROVIDER = "kimi"
 LLM_PROVIDER: str = _PROVIDER
 
 # Имена моделей можно переопределить через окружение или .env.
-# Оба провайдера используют OpenAI-совместимый chat/completions; модель Kimi
-# поддерживает и текст, и зрение. Распознавания аудио по умолчанию нет.
-_DEFAULT_MODEL = "gpt-5-mini" if LLM_PROVIDER == "openai" else "kimi-for-coding"
+_DEFAULT_MODEL = {
+    "kimi": "kimi-for-coding",
+    "openai": "gpt-5-mini",
+    "openrouter": "deepseek/deepseek-v4.1-flash",
+}[LLM_PROVIDER]
 MODEL_TEXT: str = _env_or_default("MODEL_TEXT", _DEFAULT_MODEL)
 MODEL_VISION: str = _env_or_default("MODEL_VISION", _DEFAULT_MODEL)
 MODEL_STT: str = _env_or_default("MODEL_STT", "")
@@ -88,6 +90,7 @@ MODEL_STT: str = _env_or_default("MODEL_STT", "")
 # Адреса OpenAI-совместимых API.
 KIMI_BASE_URL: str = _env_or_default("KIMI_BASE_URL", "https://api.kimi.ai/coding/v1")
 OPENAI_BASE_URL: str = _env_or_default("OPENAI_BASE_URL", "https://api.openai.com/v1")
+OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
 
 # Ключ берётся только из окружения: в файле нет ни значения, ни значения
 # по умолчанию. Обязательность проверяет require_kimi_key().
@@ -137,6 +140,11 @@ def require_max_token() -> str:
 def require_openai_key() -> str:
     """Ключ OpenAI-совместимого API (переменная OPENAI_API_KEY)."""
     return _require_env("OPENAI_API_KEY")
+
+
+def require_openrouter_key() -> str:
+    """Ключ OpenRouter API (переменная OPENROUTER_API_KEY)."""
+    return _require_env("OPENROUTER_API_KEY")
 
 
 def require_kimi_key() -> str:
