@@ -250,6 +250,19 @@ async def set_textbook_path(textbook_id: int, local_path: str) -> None:
         await db.commit()
 
 
+async def set_online_source(user_id: int, textbook_id: int, source_url: str) -> None:
+    """Сохранить официальный источник загруженного PDF."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            UPDATE textbooks SET found_online = 1, source_url = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (source_url, textbook_id, user_id),
+        )
+        await db.commit()
+
+
 async def set_status(textbook_id: int, status: str) -> bool:
     """Записать статус распознавания учебника; True, если строка обновлена."""
     if status not in STATUSES:
@@ -309,6 +322,34 @@ async def add_topics(textbook_id: int, titles: list[str]) -> None:
             ],
         )
         await db.commit()
+
+
+async def append_topics(textbook_id: int, titles: list[str]) -> int:
+    """Дописать новые пункты оглавления, сохраняя порядок и прогресс."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("PRAGMA foreign_keys = ON")
+        await db.execute("BEGIN IMMEDIATE")
+        cursor = await db.execute(
+            "SELECT position, title FROM topics WHERE textbook_id = ? ORDER BY position",
+            (textbook_id,),
+        )
+        existing = await cursor.fetchall()
+        seen = {" ".join(title.split()).casefold() for _, title in existing}
+        position = existing[-1][0] + 1 if existing else 0
+        new_topics = []
+        for title in titles:
+            cleaned = " ".join(title.split())
+            key = cleaned.casefold()
+            if key and key not in seen:
+                new_topics.append((textbook_id, position, cleaned))
+                position += 1
+                seen.add(key)
+        await db.executemany(
+            "INSERT INTO topics (textbook_id, position, title) VALUES (?, ?, ?)",
+            new_topics,
+        )
+        await db.commit()
+    return len(existing) + len(new_topics)
 
 
 async def get_topics(textbook_id: int) -> list[dict[str, Any]]:

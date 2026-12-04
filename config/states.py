@@ -17,4 +17,5 @@
     MANUAL_DAY,
     MANUAL_TEXT,
     MANUAL_PREVIEW,
-) = range(18)
+    BOOK_PHOTOS,
+) = range(19)

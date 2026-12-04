@@ -309,7 +309,8 @@ class UploadStatusTests(BookDeleteTestCase):
             result = await book_upload.handle_book_document(update, context)
             self.assertEqual(result, BOOK_PDF)
             text = context.bot.send_message.await_args.kwargs["text"]
-            self.assertEqual(text, book_upload.BOOK_RECOGNIZING_TEXT)
+            self.assertIn(book_upload.BOOK_RECOGNIZING_TEXT, text)
+            self.assertIn("Пришли фото оглавления", text)
             self.assertEqual(len(tasks), 1)
             await asyncio.gather(*tasks)
 

@@ -224,6 +224,7 @@ async def ask_image(
     image_data_url: str,
     *,
     max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
+    extra_images: tuple[str, ...] = (),
 ) -> str:
     """Запрос с картинкой (data URL); возвращает только ответ, без reasoning."""
     if not image_data_url.strip():
@@ -239,10 +240,10 @@ async def ask_image(
                     "role": "user",
                     "content": [
                         {"type": "text", "text": text},
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": image_data_url},
-                        },
+                        *(
+                            {"type": "image_url", "image_url": {"url": image}}
+                            for image in (image_data_url, *extra_images)
+                        ),
                     ],
                 },
             ],
@@ -253,6 +254,75 @@ async def ask_image(
 
     return _response_text(response)
 
+
+async def search_source_urls(query: str, domains: tuple[str, ...]) -> list[str]:
+    """Поиск средствами провайдера ИИ. Используем адреса из источников ответа."""
+    if LLM_PROVIDER not in {"openai", "openrouter"}:
+        return []
+
+    client = get_client()
+    prompt = (
+        "Найди прямые общедоступные ссылки на полный PDF указанного издания. "
+        "Используй веб-поиск и укажи источники. Запрос: " + query
+    )
+    try:
+        if LLM_PROVIDER == "openai":
+            response = await client.responses.create(
+                model=MODEL_TEXT,
+                input=prompt,
+                tools=[{
+                    "type": "web_search",
+                    "filters": {"allowed_domains": list(domains)},
+                    "search_context_size": "low",
+                }],
+                include=["web_search_call.action.sources"],
+                max_tool_calls=2,
+                max_output_tokens=900,
+                store=False,
+            )
+            urls = []
+            for item in response.output:
+                if item.type == "web_search_call":
+                    urls.extend(
+                        source.url
+                        for source in (getattr(item.action, "sources", None) or [])
+                        if source.type == "url"
+                    )
+                    if page_url := getattr(item.action, "url", None):
+                        urls.append(page_url)
+                elif item.type == "message":
+                    urls.extend(
+                        annotation.url
+                        for part in item.content
+                        for annotation in (getattr(part, "annotations", None) or [])
+                        if annotation.type == "url_citation"
+                    )
+            return list(dict.fromkeys(urls))
+
+        response = await client.chat.completions.create(
+            model=MODEL_TEXT,
+            messages=[{"role": "user", "content": prompt}],
+            **_token_limit_kwargs(_effective_max_tokens(900)),
+            extra_body={
+                "tools": [{
+                    "type": "openrouter:web_search",
+                    "parameters": {
+                        "allowed_domains": list(domains),
+                        "max_uses": 2,
+                        "max_results": 6,
+                        "search_context_size": "low",
+                    },
+                }],
+                "max_tool_calls": 2,
+            },
+        )
+        return [
+            annotation.url_citation.url
+            for annotation in (response.choices[0].message.annotations or [])
+            if annotation.type == "url_citation"
+        ]
+    except Exception as exc:  # noqa: BLE001 — ключ и содержимое ответа не попадут в лог
+        raise _api_error(exc) from None
 
 def _assistant_tool_message(message: Any, tool_calls: list[Any]) -> dict[str, Any]:
     """Сохранить вызовы инструментов в OpenAI-совместимом сообщении."""

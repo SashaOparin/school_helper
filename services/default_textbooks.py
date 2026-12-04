@@ -115,11 +115,7 @@ async def prepare_pdf(source: Path) -> Path:
 async def read_chapters(pdf: Path, toc_page: int | None = None) -> list[str]:
     with pymupdf.open(pdf) as document:
         if toc_page is None:
-            titles = [
-                title
-                for _, title, page in document.get_toc(simple=True)
-                if 1 <= page <= document.page_count
-            ]
+            titles = textbook_recognition.bookmark_titles(document)
         else:
             if not 1 <= toc_page <= document.page_count:
                 raise ValueError("--toc-page должен быть номером страницы PDF.")

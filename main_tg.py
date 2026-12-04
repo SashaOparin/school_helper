@@ -62,6 +62,9 @@ from handlers.gpt_handlers import (
 from handlers.nav import go_back
 
 from handlers.book_upload import (
+    attach_book_pdf,
+    handle_cover_photo,
+    start_cover_upload,
     start_book_upload,
     handle_book_document,
     upload_toc_prompt,
@@ -98,6 +101,7 @@ from config.states import (
     SUBJECTS_SETUP,
     ADD_SUBJECT,
     BOOK_PDF,
+    BOOK_PHOTOS,
     BOOK_TOC,
     MANUAL_DAY,
     MANUAL_TEXT,
@@ -201,6 +205,8 @@ def _navigation_handlers() -> list[CallbackQueryHandler]:
         (r"^subj_add$", add_subject_prompt),
         (r"^change_class$", change_class),
         (r"^book_start$", start_book_upload),
+        (r"^book_cover$", start_cover_upload),
+        (r"^book_attach:\d+$", attach_book_pdf),
         (r"^manual_add$", manual_add),
         (r"^gpt_ask$", start_gpt),
         (r"^victor$", victor_topic),
@@ -325,12 +331,17 @@ def build_conversation_handler() -> ConversationHandler:
             ],
             BOOK_PDF: [
                 MessageHandler(filters.Document.PDF, handle_book_document),
+                MessageHandler(filters.PHOTO, handle_toc_photo),
                 CallbackQueryHandler(upload_toc_prompt, pattern="book_toc"),
                 CallbackQueryHandler(book_done, pattern="book_done"),
                 CallbackQueryHandler(settings, pattern=r"^settings(_menu)?$"),
             ],
+            BOOK_PHOTOS: [
+                MessageHandler(filters.PHOTO, handle_cover_photo),
+            ],
             BOOK_TOC: [
                 MessageHandler(filters.PHOTO, handle_toc_photo),
+                MessageHandler(filters.Document.PDF, handle_book_document),
                 CallbackQueryHandler(book_done, pattern="book_done"),
                 CallbackQueryHandler(start_book_upload, pattern="book_start"),
             ],

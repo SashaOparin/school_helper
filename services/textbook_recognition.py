@@ -2,22 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
+from base64 import b64encode
 import json
 import math
+from pathlib import Path
+import re
+import time
 from typing import Any
 
-_COVER_SYSTEM_PROMPT = """Ты распознаёшь фотографию обложки учебника.
+import pymupdf
+
+from services import book_to_md
+
+_COVER_SYSTEM_PROMPT = """Ты распознаёшь лицевую и оборотную стороны обложки одного учебника.
 Верни СТРОГО один JSON-объект без Markdown, пояснений и другого текста:
-{"subject":"строка","author":"строка","title":"строка","publisher":"строка","year":целое_число_или_null,"confidence":число_от_0_до_1}
+{"subject":"строка","author":"строка","title":"строка","publisher":"строка","year":целое_число_или_null,"isbn":"строка или пустая строка","confidence":число_от_0_до_1}
 Не выдумывай отсутствующие сведения: для неизвестного года используй null,
-а неуверенность отражай в confidence."""
+пустую строку для неизвестного ISBN, а неуверенность отражай в confidence."""
 
 _TOC_SYSTEM_PROMPT = """Ты распознаёшь фотографию оглавления учебника.
 Верни СТРОГО один JSON-объект без Markdown, пояснений и другого текста:
 {"topics":[{"title":"название темы"}]}
 Сохрани порядок тем в оглавлении. Допустимо от 1 до 100 тем; название каждой
-темы — от 1 до 200 символов. Не добавляй нумерацию, страницы и комментарии
-в отдельные поля."""
+темы — от 1 до 200 символов. Сохрани обозначение главы или параграфа, если
+оно есть в заголовке, но убери номера страниц и точки до них."""
 
 
 def _json_object(raw: str) -> dict[str, Any]:
@@ -32,21 +41,24 @@ def _json_object(raw: str) -> dict[str, Any]:
     return payload
 
 
-async def recognize_textbook(image_data_url: str, class_num: int) -> dict:
+async def recognize_textbook(
+    image_data_url: str, class_num: int | None, *, back_image: str | None = None
+) -> dict:
     """Извлечь метаданные обложки и строго проверить ответ модели."""
     from services.llm import ask_image
 
     raw = await ask_image(
         system=_COVER_SYSTEM_PROMPT,
         text=(
-            f"Ученик учится в {class_num} классе. "
-            "Распознай метаданные учебника на этой обложке."
+            (f"Ученик учится в {class_num} классе. " if class_num else "")
+            + "Определи сведения об издании по обложке."
         ),
         image_data_url=image_data_url,
+        extra_images=(back_image,) if back_image else (),
     )
     payload = _json_object(raw)
     required_keys = {"subject", "author", "title", "publisher", "year", "confidence"}
-    if set(payload) != required_keys:
+    if not required_keys <= set(payload) <= required_keys | {"isbn"}:
         raise ValueError("В метаданных учебника отсутствуют поля или есть лишние поля.")
 
     for key in ("subject", "author", "title", "publisher"):
@@ -66,7 +78,14 @@ async def recognize_textbook(image_data_url: str, class_num: int) -> dict:
     ):
         raise ValueError("Поле confidence должно быть числом от 0 до 1.")
 
-    return {key: payload[key] for key in required_keys}
+    isbn = payload.get("isbn", "")
+    if not isinstance(isbn, str):
+        raise ValueError("Поле isbn должно быть строкой.")
+    isbn = re.sub(r"[^0-9X]", "", isbn.upper())
+    return {
+        **{key: payload[key] for key in required_keys},
+        "isbn": isbn if len(isbn) in {10, 13} else "",
+    }
 
 
 async def recognize_toc(image_data_url: str) -> list[dict]:
@@ -99,3 +118,59 @@ async def recognize_toc(image_data_url: str) -> list[dict]:
             raise ValueError("Название темы должно содержать от 1 до 200 символов.")
         result.append({"title": title})
     return result
+
+
+def bookmark_titles(document: pymupdf.Document) -> list[str]:
+    return [
+        title
+        for _, title, page in document.get_toc(simple=True)
+        if title.strip() and 1 <= page <= document.page_count
+    ]
+
+
+def _pdf_toc(path: Path) -> tuple[list[str], list[str]]:
+    """Получить закладки или изображения страниц печатного оглавления."""
+    with pymupdf.open(path) as document:
+        if bookmarks := bookmark_titles(document):
+            return bookmarks, []
+
+        images = []
+        current_toc = False
+        for page in document:
+            text = page.get_text()
+            lines = [line.strip() for line in text.splitlines() if line.strip()]
+            heading = any(
+                line.casefold().rstrip(".:") in {"оглавление", "содержание"}
+                for line in lines[:5]
+            )
+            if heading or (current_toc and book_to_md.is_toc_text(text, limit=4000)):
+                scale = min(1.5, 1750 / max(page.rect.width, page.rect.height, 1))
+                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+                image = b64encode(pixmap.tobytes("jpeg")).decode("ascii")
+                images.append(f"data:image/jpeg;base64,{image}")
+                current_toc = True
+                if len(images) == 5:
+                    break
+            else:
+                current_toc = False
+        return [], images
+
+
+async def read_pdf_toc(path: Path) -> list[str]:
+    """Распознать оглавление PDF, когда оно присутствует."""
+    bookmarks, images = await asyncio.to_thread(_pdf_toc, path)
+    if bookmarks:
+        return list(dict.fromkeys(" ".join(title.split()) for title in bookmarks))
+
+    from services.llm import LLMError
+
+    titles = []
+    deadline = time.monotonic() + 35
+    for image in images:
+        try:
+            async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                topics = await recognize_toc(image)
+        except (LLMError, TimeoutError, ValueError):
+            return []
+        titles.extend(topic["title"] for topic in topics)
+    return list(dict.fromkeys(titles))

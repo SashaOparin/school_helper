@@ -112,7 +112,7 @@ async def get_users_class(update: Update, context: ContextTypes.DEFAULT_TYPE):
 HELP_TEXT = (
     "Я помогу подготовиться к урокам: викторины по темам учебника, "
     "вопросы для контрольной и ответы Ассистента.\n"
-    "В «Настройках» можно загрузить расписание и учебник PDF.\n\n"
+    "В «Настройках» можно загрузить расписание и учебники.\n\n"
     "Команды:\n"
     "/start — начать работу;\n"
     "/menu — открыть главное меню;\n"
@@ -203,7 +203,7 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("Предметы с учебниками", callback_data="subj_open")]
     )
     keyboard.append(
-        [InlineKeyboardButton("Загрузить учебник (PDF)", callback_data="book_start")]
+        [InlineKeyboardButton("Загрузить учебник", callback_data="book_start")]
     )
     keyboard.append(
         [InlineKeyboardButton("Мои учебники", callback_data="book_list")]
