@@ -254,13 +254,15 @@ def _book_path(user_id: int, local_path: str) -> Path | None:
     return path
 
 
-async def list_user_books(user_id: int) -> list[dict]:
+async def list_user_books(user_id: int, *, include_pending: bool = False) -> list[dict]:
     """Загруженные PDF ученика: предмет, название, размер, дата, статус."""
     books = await textbook_crud.get_textbooks(user_id)
     result: list[dict] = []
     for book in books:
         local_path = str(book.get("local_path") or "")
-        if not local_path:
+        if not local_path and (
+            not include_pending or not await textbook_crud.get_topics(int(book["id"]))
+        ):
             continue
         size = 0
         exists = False
@@ -281,7 +283,7 @@ async def list_user_books(user_id: int) -> list[dict]:
                 "date": str(book.get("created_at") or ""),
                 "date_text": _format_date(book.get("created_at")),
                 "status": status,
-                "status_text": STATUS_LABELS.get(status, status),
+                "status_text": STATUS_LABELS.get(status, status) if local_path else "нужен PDF",
                 "exists": exists,
             }
         )
