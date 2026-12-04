@@ -33,6 +33,7 @@ class LLMProviderTests(unittest.IsolatedAsyncioTestCase):
                 "KIMI_BASE_URL",
                 "OPENAI_API_KEY",
                 "OPENAI_BASE_URL",
+                "OPENROUTER_API_KEY",
                 "MODEL_TEXT",
                 "MODEL_VISION",
             )
@@ -75,6 +76,56 @@ class LLMProviderTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(settings.MODEL_TEXT, "gpt-5-mini")
                 self.assertEqual(settings.MODEL_VISION, "gpt-5-mini")
+            finally:
+                await client.close()
+
+    async def test_openrouter_routes_text_and_images_with_its_own_key(self):
+        env = {
+            "LLM_PROVIDER": "openrouter",
+            "OPENROUTER_API_KEY": "test-router",
+            "OPENAI_API_KEY": "test-openai",
+            "KIMI_API_KEY": "test-kimi",
+        }
+        with self.loaded_modules(env) as (settings, llm):
+            client = llm.get_client()
+            create = AsyncMock(return_value=completion_response())
+            try:
+                self.assertEqual(client.api_key, "test-router")
+                self.assertEqual(str(client.base_url).rstrip("/"), "https://openrouter.ai/api/v1")
+                self.assertEqual(settings.MODEL_TEXT, "deepseek/deepseek-v4.1-flash")
+                self.assertEqual(settings.MODEL_VISION, "deepseek/deepseek-v4.1-flash")
+                with patch.object(client.chat.completions, "create", new=create):
+                    self.assertEqual(await llm.ask("system", "question"), "ok")
+                    self.assertEqual(await llm.ask_image("system", "image?", "data:image/png;base64,eA=="), "ok")
+                self.assertEqual(create.await_count, 2)
+                for call in create.await_args_list:
+                    self.assertEqual(call.kwargs["model"], "deepseek/deepseek-v4.1-flash")
+                    self.assertIn("max_tokens", call.kwargs)
+            finally:
+                await client.close()
+
+    async def test_openrouter_keeps_reasoning_details_in_tool_followup(self):
+        env = {"LLM_PROVIDER": "openrouter", "OPENROUTER_API_KEY": "test-router"}
+        with self.loaded_modules(env) as (_settings, llm):
+            client = llm.get_client()
+            details = [{"type": "reasoning.encrypted", "data": "opaque"}]
+            tool_call = SimpleNamespace(
+                id="call_1", type="function",
+                function=SimpleNamespace(name="web_search", arguments='{"query":"test"}'),
+            )
+            message = SimpleNamespace(content=None, tool_calls=[tool_call], reasoning_details=details)
+            first = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+            create = AsyncMock(side_effect=[first, completion_response()])
+            run_tool = AsyncMock(return_value="test result")
+            try:
+                with (
+                    patch.object(client.chat.completions, "create", new=create),
+                    patch.object(llm, "_run_tool", new=run_tool),
+                ):
+                    self.assertEqual(await llm.ask_with_tools("system", "question"), "ok")
+                followup = create.await_args.kwargs["messages"]
+                self.assertEqual(followup[2]["reasoning_details"], details)
+                self.assertEqual(followup[3]["tool_call_id"], "call_1")
             finally:
                 await client.close()
 
