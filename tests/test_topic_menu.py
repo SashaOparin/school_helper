@@ -146,6 +146,17 @@ class SubjectSelectionTests(TopicMenuTestCase):
         self.assertEqual(subjects, ["Математика", "Физика"])
         context.bot.send_message.assert_not_awaited()
 
+    async def test_book_without_toc_offers_upload_for_that_book(self):
+        textbook_id, _ = await self.create_book(count=0, subject="Физика")
+        update = callback_update()
+        context = callback_context()
+
+        await self.open_book(update, context, textbook_id)
+
+        buttons = {(button.text, button.callback_data) for button in screen_buttons(update)}
+        self.assertIn(("Загрузить оглавление", f"book_toc:{textbook_id}"), buttons)
+        self.assertNotIn("пришлите следующее", last_text(update))
+
     async def test_day_switch_and_all_subjects(self):
         for subject in ("Математика", "Физика", "История"):
             await textbook_crud.add_textbook(

@@ -205,6 +205,7 @@ def _navigation_handlers() -> list[CallbackQueryHandler]:
         (r"^subj_add$", add_subject_prompt),
         (r"^change_class$", change_class),
         (r"^book_start$", start_book_upload),
+        (r"^book_toc:\d+$", upload_toc_prompt),
         (r"^book_cover$", start_cover_upload),
         (r"^book_attach:\d+$", attach_book_pdf),
         (r"^manual_add$", manual_add),
@@ -332,7 +333,7 @@ def build_conversation_handler() -> ConversationHandler:
             BOOK_PDF: [
                 MessageHandler(filters.Document.PDF, handle_book_document),
                 MessageHandler(filters.PHOTO, handle_toc_photo),
-                CallbackQueryHandler(upload_toc_prompt, pattern="book_toc"),
+                CallbackQueryHandler(upload_toc_prompt, pattern=r"^book_toc$"),
                 CallbackQueryHandler(book_done, pattern="book_done"),
                 CallbackQueryHandler(settings, pattern=r"^settings(_menu)?$"),
             ],

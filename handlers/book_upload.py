@@ -590,8 +590,24 @@ async def _import_pdf(
 async def upload_toc_prompt(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
-    """Перевести сценарий в состояние приёма фотографии оглавления."""
-    await _send_or_edit(update, context, BOOK_TOC_TEXT, _toc_back_markup())
+    """Принять фото оглавления из карточки книги или после импорта PDF."""
+    query = update.callback_query
+    data = getattr(query, "data", None)
+    text = BOOK_TOC_TEXT
+    if isinstance(data, str) and data.startswith("book_toc:"):
+        textbook_id = _callback_id(data, "book_toc:")
+        book = (
+            await textbook_crud.get_textbook(update.effective_user.id, textbook_id)
+            if textbook_id is not None
+            else None
+        )
+        if book is None:
+            await safe_answer(query, "Этот учебник недоступен для загрузки оглавления.", show_alert=True)
+            return
+        _clear_upload(context)
+        context.user_data["book_textbook_id"] = textbook_id
+        text = f"Учебник «{_short(book['title'], 120)}».\n\n{text}"
+    await _send_or_edit(update, context, text, _toc_back_markup())
     return BOOK_TOC
 
 

@@ -162,10 +162,7 @@ async def _send(update: Update, context: ContextTypes.DEFAULT_TYPE, text, reply_
 PAGE_SIZE = 6
 HOMEWORK_LIMIT = 200
 NO_TEXTBOOK_TEXT = "Учебник по предмету не загружен."
-NO_TOC_TEXT = (
-    "Учебник «{title}» загружен, но оглавление ещё не распознано.\n"
-    "В настройках загрузите фото оглавления — или пришлите следующее."
-)
+NO_TOC_TEXT = "У учебника «{title}» пока нет оглавления."
 
 # Пересказ короткий: 5 законченных пунктов и не больше 700 символов.
 SUMMARY_SYSTEM = (
@@ -549,16 +546,22 @@ async def _show_textbook_topics(
     topics = await get_topics_with_progress(user_id, textbook_id)
     if not topics:
         push(update, context, TOPICS, textbook_id=textbook_id, show_done=False)
+        keyboard = []
+        if textbook.get("owner_user_id", textbook.get("user_id")) == user_id:
+            keyboard.append(
+                [InlineKeyboardButton("Загрузить оглавление", callback_data=f"book_toc:{textbook_id}")]
+            )
+        keyboard.extend(
+            [
+                [InlineKeyboardButton("К предметам", callback_data="nav_back")],
+                [InlineKeyboardButton("В меню", callback_data="main_menu")],
+            ]
+        )
         await _send(
             update,
             context,
             NO_TOC_TEXT.format(title=textbook.get("title", "без названия")),
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [InlineKeyboardButton("К предметам", callback_data="nav_back")],
-                    [InlineKeyboardButton("В меню", callback_data="main_menu")],
-                ]
-            ),
+            reply_markup=InlineKeyboardMarkup(keyboard),
         )
         return MAIN_MENU
 

@@ -17,6 +17,7 @@ from telegram.warnings import PTBUserWarning
 
 from config.states import (
     BOOK_PDF,
+    BOOK_TOC,
     EDITING_DESC,
     GET_CLASS,
     GET_KONTROL_ANSWER,
@@ -526,6 +527,17 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         subjects.assert_awaited_once()
         change_class.assert_awaited_once()
         book_start.assert_awaited_once()
+
+    async def test_book_toc_callback_enters_photo_upload_after_restart(self):
+        upload_toc = AsyncMock(return_value=BOOK_TOC)
+        with patch.object(main_tg, "upload_toc_prompt", upload_toc):
+            app = self.build_app()
+            conv = main_tg.register_handlers(app)
+
+            await app.process_update(self.callback_update(app.bot, "book_toc:12"))
+
+        upload_toc.assert_awaited_once()
+        self.assertEqual(conv._conversations.get((20, 10)), BOOK_TOC)
 
     async def test_return_to_schedule_leaves_description_editing(self):
         schedule = AsyncMock(return_value=TEMPLES)

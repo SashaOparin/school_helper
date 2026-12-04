@@ -217,6 +217,31 @@ class TextbookImportTests(BookLimitTestCase):
         self.assertEqual([row["title"] for row in await textbook_crud.get_topics(book["id"])],
                          ["Thermal motion", "Energy transfer"])
 
+    async def test_card_toc_upload_uses_selected_book_instead_of_previous_upload(self):
+        previous_id = await textbook_crud.add_textbook(10, {"title": "Старый учебник"})
+        chosen_id = await textbook_crud.add_textbook(10, {"title": "Физика 7"})
+        context = callback_context()
+        context.user_data["book_textbook_id"] = previous_id
+        update = callback_update(f"book_toc:{chosen_id}")
+
+        self.assertEqual(await book_upload.upload_toc_prompt(update, context), BOOK_TOC)
+        self.assertIn("Физика 7", update.callback_query.edit_message_text.await_args.kwargs["text"])
+        topics = AsyncMock(return_value=[{"title": "Молекулы"}])
+        with patch.object(textbook_recognition, "recognize_toc", topics):
+            await book_upload.handle_toc_photo(photo_update(b"toc image"), context)
+
+        self.assertEqual(await textbook_crud.get_topics(previous_id), [])
+        self.assertEqual([row["title"] for row in await textbook_crud.get_topics(chosen_id)], ["Молекулы"])
+
+    async def test_card_toc_upload_does_not_select_another_users_book(self):
+        textbook_id = await textbook_crud.add_textbook(19, {"title": "Чужой учебник"})
+        context = callback_context()
+        update = callback_update(f"book_toc:{textbook_id}")
+
+        self.assertIsNone(await book_upload.upload_toc_prompt(update, context))
+        self.assertNotIn("book_textbook_id", context.user_data)
+        update.callback_query.edit_message_text.assert_not_awaited()
+
     async def test_printed_pdf_toc_page_is_sent_to_the_existing_recognizer(self):
         path = self.storage / "printed.pdf"
         with pymupdf.open() as document:
