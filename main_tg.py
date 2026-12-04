@@ -168,33 +168,56 @@ async def post_init(application) -> None:
     )
 
 
-def build_conversation_handler() -> ConversationHandler:
-    """Диалог бота: темы, режимы, настройки и учебник.
+def _navigation_handlers() -> list[CallbackQueryHandler]:
+    """Кнопки перехода, которые могут начать диалог или сменить его состояние."""
+    routes = (
+        (r"^tsubj:\d+$", select_subject),
+        (r"^subj_study:\d+$", open_subject_study),
+        (r"^subj_desc:\d+$", edit_subject_description),
+        (r"^hw_ask:\d+$", ask_homework),
+        (r"^tday:(1|2|all)$", select_day),
+        (r"^tshow:done$", show_done_topics),
+        (r"^tshow:todo$", show_pending_topics),
+        (r"^tdone:\d+$", mark_topic_done),
+        (r"^t:\d+$", pick_topic),
+        (r"^tp:\d+$", flip_page),
+        (r"^mode:(quiz|ktrl|ask|sum):\d+$", run_mode),
+        (r"^topic_start$", open_topics),
+        (r"^main_menu$", main_menu),
+        (r"^nav_back$", go_back),
+        (r"^settings(_menu)?$", settings),
+        (r"^book_list$", show_my_books),
+        (r"^book_del:\d+$", confirm_book_delete),
+        (r"^book_del_yes:\d+$", delete_book),
+        (r"^book_del_cancel$", cancel_book_delete),
+        (r"^restore_subject:\d+$", restore_subject),
+        (r"^restart_dialog$", restart_callback),
+        (r"^full_chapter:\d+$", show_full_chapter),
+        (r"^start_schedule$", start_schedule),
+        (r"^open_schedule$", open_schedule),
+        (r"^subj_open$", open_subjects),
+        (r"^subj_t:\d+$", toggle_subject),
+        (r"^subj_done$", finish_onboarding),
+        (r"^subj_add$", add_subject_prompt),
+        (r"^change_class$", change_class),
+        (r"^book_start$", start_book_upload),
+        (r"^manual_add$", manual_add),
+        (r"^gpt_ask$", start_gpt),
+        (r"^victor$", victor_topic),
+        (r"^kontrol$", start_kontrol),
+    )
+    return [CallbackQueryHandler(callback, pattern=pattern) for pattern, callback in routes]
 
-    Кнопки выбора темы и режима зарегистрированы ещё и как entry points:
-    после перезапуска бота (или нажатия кнопки из старого сообщения)
-    разговора нет, и без этого состояние GPT не установилось бы.
-    """
+
+def build_conversation_handler() -> ConversationHandler:
+    """Диалог бота: темы, режимы, настройки и учебник."""
+    navigation = _navigation_handlers()
     return ConversationHandler(
         entry_points=[
             CommandHandler("start", start),
             CommandHandler("help", help_command),
             CommandHandler("menu", main_menu),
-            CallbackQueryHandler(open_topics, pattern="topic_start"),
-            CallbackQueryHandler(manual_add, pattern=r"^manual_add$"),
-            CallbackQueryHandler(select_day, pattern=r"^tday:(1|2|all)$"),
-            CallbackQueryHandler(select_subject, pattern=r"^tsubj:\d+$"),
-            CallbackQueryHandler(
-                open_subject_study, pattern=r"^subj_study:\d+$"
-            ),
-            CallbackQueryHandler(
-                edit_subject_description, pattern=r"^subj_desc:\d+$"
-            ),
-            CallbackQueryHandler(pick_topic, pattern=r"^t:\d+$"),
-            CallbackQueryHandler(run_mode, pattern=r"^mode:(quiz|ktrl|ask|sum):\d+$"),
-            CallbackQueryHandler(settings, pattern=r"^settings(_menu)?$"),
-            CallbackQueryHandler(start_book_upload, pattern="book_start"),
-            CallbackQueryHandler(main_menu, pattern="main_menu"),
+            *navigation,
         ],
         states={
             GET_CLASS: [
@@ -274,7 +297,7 @@ def build_conversation_handler() -> ConversationHandler:
                 CallbackQueryHandler(victor_again, pattern="victor_again"),
                 CallbackQueryHandler(go_back, pattern="nav_back"),
                 CallbackQueryHandler(main_menu, pattern="main_menu"),
-                CallbackQueryHandler(get_ansver),  # кнопчки
+                CallbackQueryHandler(get_ansver, pattern=r"^v:\d+:\d+\.?$"),
             ],
             SETTINGS: [
                 CallbackQueryHandler(settings, pattern=r"^settings(_menu)?$"),
@@ -393,6 +416,7 @@ def build_conversation_handler() -> ConversationHandler:
             ],
         },
         fallbacks=[
+            *navigation,
             CommandHandler("start", start),
             CommandHandler("help", help_command),
             CommandHandler("menu", main_menu),
@@ -439,42 +463,6 @@ def register_handlers(application) -> ConversationHandler:
     # Диалог — группа 0. Внутри группы PTB берёт только первый совпавший
     # обработчик, поэтому текст в состоянии GPT достаётся ask_gpt, а не меню.
     application.add_handler(conv_handler, group=0)
-
-    # Кнопки экранов должны работать из любого состояния: регистрируем их
-    # после диалога в той же группе 0, чтобы активный диалог имел приоритет.
-    for pattern, callback in (
-        (r"^tsubj:\d+$", select_subject),
-        (r"^subj_study:\d+$", open_subject_study),
-        (r"^subj_desc:\d+$", edit_subject_description),
-        (r"^hw_ask:\d+$", ask_homework),
-        (r"^tday:(1|2|all)$", select_day),
-        (r"^tshow:done$", show_done_topics),
-        (r"^tshow:todo$", show_pending_topics),
-        (r"^tdone:\d+$", mark_topic_done),
-        (r"^t:\d+$", pick_topic),
-        (r"^tp:\d+$", flip_page),
-        (r"^mode:(quiz|ktrl|ask|sum):\d+$", run_mode),
-        (r"^topic_start$", open_topics),
-        (r"^main_menu$", main_menu),
-        (r"^nav_back$", go_back),
-        (r"^settings(_menu)?$", settings),
-        (r"^book_list$", show_my_books),
-        (r"^book_del:\d+$", confirm_book_delete),
-        (r"^book_del_yes:\d+$", delete_book),
-        (r"^book_del_cancel$", cancel_book_delete),
-        (r"^restore_subject:\d+$", restore_subject),
-        (r"^restart_dialog$", restart_callback),
-        (r"^full_chapter:\d+$", show_full_chapter),
-        (r"^start_schedule$", start_schedule),
-        (r"^open_schedule$", open_schedule),
-        (r"^subj_open$", open_subjects),
-        (r"^subj_t:\d+$", toggle_subject),
-        (r"^subj_done$", finish_onboarding),
-        (r"^subj_add$", add_subject_prompt),
-        (r"^change_class$", change_class),
-        (r"^book_start$", start_book_upload),
-    ):
-        application.add_handler(CallbackQueryHandler(callback, pattern=pattern), group=0)
 
     # Глобальный текст — группа 1: срабатывает, только если диалог сообщение
     # не взял (в GPT это ask_gpt, в MAIN_MENU — короткие просьбы).

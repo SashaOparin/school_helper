@@ -401,12 +401,7 @@ async def _render_subjects(
         keyboard.append(
             [InlineKeyboardButton("Все предметы", callback_data="tday:all")]
         )
-    keyboard.append(
-        [
-            InlineKeyboardButton("Назад", callback_data="nav_back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ]
-    )
+    keyboard.append([InlineKeyboardButton("В меню", callback_data="main_menu")])
 
     name = await _student_name(update, context)
     question = (
@@ -467,12 +462,11 @@ async def open_topics(update: Update, context: ContextTypes.DEFAULT_TYPE):
         push(update, context, SUBJECTS, day_offset=None)
         text = (
             "Учебник пока не загружен.\n"
-            "Откройте «Настройки» → «Учебник (PDF)» и пришлите файл — "
-            "после этого появятся темы."
+            "Загрузите учебник в PDF, чтобы открыть его темы."
         )
         markup = InlineKeyboardMarkup(
             [
-                [InlineKeyboardButton("Назад", callback_data="nav_back")],
+                [InlineKeyboardButton("Загрузить учебник", callback_data="book_start")],
                 [InlineKeyboardButton("В меню", callback_data="main_menu")],
             ]
         )
@@ -1618,6 +1612,8 @@ async def show_full_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
     title = str(topic.get("title") or "Без названия")
     context.user_data["topic_title"] = title
     context.user_data["topic_id"] = topic.get("id")
+    push(update, context, TOPIC, topic_index=index, topic_id=topic.get("id"), title=title)
+    push(update, context, MODE, mode="full_chapter")
     return await send_full_chapter(
         update, context, title, textbook_id=_topic_textbook_id(topic, context)
     )

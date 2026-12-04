@@ -21,7 +21,7 @@ from db import textbook_crud
 from telegram.error import BadRequest
 
 from config.states import MAIN_MENU
-from handlers import topic_menu
+from handlers import nav, topic_menu
 from services import topic_context
 
 
@@ -571,6 +571,27 @@ class FullChapterTextTests(unittest.IsolatedAsyncioTestCase):
             ["nav_back", "main_menu"],
         )
         self.assertEqual([button.text for button in last_buttons], ["Назад", "В меню"])
+
+    async def test_back_from_full_chapter_returns_to_its_topic(self):
+        update = callback_update("full_chapter:0")
+        context = callback_context({
+            "class_user": 7,
+            "first_name": "Саша",
+            "topic_list": [{"id": 9, "title": "Молекулы"}],
+        })
+        with patch.object(
+            topic_menu,
+            "_read_full_chapter_text",
+            new=AsyncMock(return_value=("Текст", None, False)),
+        ):
+            await topic_menu.show_full_chapter(update, context)
+
+        update.callback_query.data = "nav_back"
+        await nav.go_back(update, context)
+
+        text = update.callback_query.edit_message_text.await_args.args[0]
+        self.assertIn("Тема: Молекулы", text)
+        self.assertEqual(context.user_data["nav_stack"][-1]["screen"], "topic")
 
     async def test_empty_context_explains_and_skips_model(self):
         """Пустой текст главы: «не нашёл» + возврат, модель не тронута."""

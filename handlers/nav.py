@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from types import SimpleNamespace
 
-from telegram import InaccessibleMessage, Update
+from telegram import InaccessibleMessage, InlineKeyboardButton, Update
 from telegram.ext import ContextTypes
 
 from handlers.ui import clear_screen_photos, safe_answer
@@ -86,6 +86,22 @@ def current(context: ContextTypes.DEFAULT_TYPE) -> dict | None:
     if not stack or not isinstance(stack[-1], dict):
         return None
     return stack[-1]
+
+
+def mode_exit_buttons(context: ContextTypes.DEFAULT_TYPE) -> list[InlineKeyboardButton]:
+    """Показать «Назад», если из режима есть переход на учебный экран."""
+    stack = _stack(context)
+    active = current(context) or {}
+    buttons = []
+    if (
+        len(stack) >= 2
+        and active.get("screen") == MODE
+        and isinstance(stack[-2], dict)
+        and stack[-2].get("screen") in {SUBJECTS, TOPICS, TOPIC}
+    ):
+        buttons.append(InlineKeyboardButton("Назад", callback_data="nav_back"))
+    buttons.append(InlineKeyboardButton("В меню", callback_data="main_menu"))
+    return buttons
 
 
 def _user_id(update: Update) -> int | None:

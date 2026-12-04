@@ -15,7 +15,7 @@ from config.states import GET_VICTOR_TOPIC, GET_VICTOR_ANSWER, MAIN_MENU
 import json
 from db.victorina_crud import create_victorina, get_victorina
 from db.users_crud import get_first_name
-from handlers.nav import MODE, NAV_KEY, go_back
+from handlers.nav import MENU, MODE, NAV_KEY, go_back, mode_exit_buttons, push
 from handlers.ui import safe_answer, safe_edit
 from services import llm
 from services.topic_context import get_topic_context
@@ -150,14 +150,10 @@ async def report_llm_error(
 async def victor_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await safe_answer(query)
+    push(update, context, MENU)
+    context.user_data.pop("topic_title", None)
 
-    keyboard = [
-        [
-            InlineKeyboardButton("Назад", callback_data="back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ],
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
+    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
 
     await safe_edit(
         query,
@@ -391,10 +387,7 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             "Ещё раз по этой теме", callback_data="victor_again"
                         )
                     ],
-                    [
-                        InlineKeyboardButton("Назад", callback_data="nav_back"),
-                        InlineKeyboardButton("В меню", callback_data="main_menu"),
-                    ],
+                    mode_exit_buttons(context),
                 ]
             ),
         )

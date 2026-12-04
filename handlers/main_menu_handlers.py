@@ -131,6 +131,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    push(update, context, MENU)
     try:
         await give_default_books(update.effective_user.id)
     except SQLiteError:

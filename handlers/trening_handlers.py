@@ -13,14 +13,13 @@ from handlers.victorina_handlers import (
 )
 from telegram import (
     Update,
-    InlineKeyboardButton,
 )
 from telegram.ext import (
     ContextTypes,
 )
 
 from config.states import KONTROL, GET_KONTROL_ANSWER, MAIN_MENU
-from handlers.nav import go_back
+from handlers.nav import MENU, go_back, mode_exit_buttons, push
 from handlers.ui import safe_answer, safe_edit
 from services import llm
 from services.topic_context import get_topic_context
@@ -40,14 +39,10 @@ def _error_state(update: Update):
 async def start_kontrol(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await safe_answer(query)
+    push(update, context, MENU)
+    context.user_data.pop("topic_title", None)
 
-    keyboard = [
-        [
-            InlineKeyboardButton("Назад", callback_data="back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ],
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
+    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
 
     await safe_edit(
         query,
@@ -158,13 +153,7 @@ async def hp_kontrol(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return _error_state(update)
     question_of_kontrol = answer_text.split(";")
-    keyboard = [
-        [
-            InlineKeyboardButton("Назад", callback_data="back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ],
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
+    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
     
     print(question_of_kontrol)
     text = "Ответы по которым ты можешь себя проверить:\n"
