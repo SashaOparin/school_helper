@@ -91,7 +91,6 @@ def _pdf_ready_markup() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Мои учебники", callback_data="book_list"),
                 InlineKeyboardButton("Готово", callback_data="book_done"),
             ],
-            [InlineKeyboardButton("Назад", callback_data="settings_menu")],
         ]
     )
 
@@ -103,7 +102,6 @@ def _recognizing_markup() -> InlineKeyboardMarkup:
                 InlineKeyboardButton("Мои учебники", callback_data="book_list"),
                 InlineKeyboardButton("Готово", callback_data="book_done"),
             ],
-            [InlineKeyboardButton("Назад", callback_data="settings_menu")],
         ]
     )
 
