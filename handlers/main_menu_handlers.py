@@ -200,11 +200,10 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("Начать заново", callback_data="restart_dialog")]
     )
     keyboard.append([InlineKeyboardButton("Поменять класс", callback_data="change_class")])
+    # Настройки — верхний уровень: «В меню» и есть возврат, отдельный «Назад»
+    # вёл в ту же точку и только путал.
     keyboard.append(
-        [
-            InlineKeyboardButton("Назад", callback_data="nav_back"),
-            InlineKeyboardButton("В меню", callback_data="main_menu"),
-        ]
+        [InlineKeyboardButton("В меню", callback_data="main_menu")]
     )
     markup = InlineKeyboardMarkup(keyboard)
 
