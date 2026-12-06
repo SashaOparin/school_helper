@@ -12,6 +12,7 @@ from telegram import (
 from telegram.ext import (
     ContextTypes,
 )
+from config.settings import is_admin
 from config.states import GET_CLASS, MAIN_MENU, SETTINGS
 
 # from ..config.states import GET_CLASS, MAIN_MENU, SETTINGS
@@ -27,6 +28,7 @@ from handlers.ui import clear_screen_photos, safe_answer, safe_edit
 from services.default_textbooks import give_default_books
 import re
 from db.schedule_crud import get_schedule_items
+from services.default_textbooks import give_default_books
 
 logger = logging.getLogger(__name__)
 
@@ -202,9 +204,10 @@ async def settings(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard.append(
         [InlineKeyboardButton("Предметы с учебниками", callback_data="subj_open")]
     )
-    keyboard.append(
-        [InlineKeyboardButton("Загрузить учебник", callback_data="book_start")]
-    )
+    if is_admin(update.effective_user.id):
+        keyboard.append(
+            [InlineKeyboardButton("Загрузить учебник", callback_data="book_start")]
+        )
     keyboard.append(
         [InlineKeyboardButton("Мои учебники", callback_data="book_list")]
     )

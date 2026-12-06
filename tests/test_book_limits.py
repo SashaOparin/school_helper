@@ -1,5 +1,6 @@
 """Лимит Telegram 20 МБ: экран загрузки, отказ и обычная обработка PDF."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pymupdf
 
-from config.states import BOOK_PDF, BOOK_PHOTOS, BOOK_TOC
+from config.states import BOOK_PDF, BOOK_PHOTOS, BOOK_TOC, SETTINGS
 from db import textbook_crud
 from handlers import book_upload
 from services import book_store, textbook_lookup, textbook_recognition
@@ -83,6 +84,7 @@ class BookLimitTestCase(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(textbook_crud, "DB_PATH", str(root / "books.db")),
             patch.object(book_store, "storage_root", return_value=self.storage),
+            patch.dict(os.environ, {"ADMIN_IDS": "10"}),
         ]
         for item in self.patches:
             item.start()
@@ -342,6 +344,33 @@ class OfficialPdfTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(textbook_lookup._matches_edition(data, meta, ["Thermal motion"]))
         self.assertFalse(textbook_lookup._matches_edition(data, {**meta, "year": 2021}, ["Thermal motion"]))
         self.assertFalse(textbook_lookup._matches_edition(data, meta, ["Energy transfer"]))
+
+
+class NonAdminUploadTests(BookLimitTestCase):
+    async def test_non_admin_start_upload_is_blocked(self):
+        """Обычный ученик: экран загрузки не открывается, возврат в настройки."""
+        update = callback_update(user_id=11)
+
+        with patch.dict(os.environ, {"ADMIN_IDS": "10"}):
+            result = await book_upload.start_book_upload(
+                update, callback_context()
+            )
+
+        self.assertEqual(result, SETTINGS)
+        text = update.callback_query.edit_message_text.await_args.kwargs["text"]
+        self.assertIn("только администрация", text)
+
+    async def test_non_admin_pdf_is_rejected_without_saving(self):
+        """Обычный ученик шлёт PDF: файл не сохраняется, запись не создаётся."""
+        update = document_update(make_pdf(), file_size=1024, user_id=11)
+        context = callback_context()
+
+        with patch.dict(os.environ, {"ADMIN_IDS": "10"}):
+            result = await book_upload.handle_book_document(update, context)
+
+        self.assertEqual(result, SETTINGS)
+        update.effective_message.document.get_file.assert_not_awaited()
+        self.assertEqual(await textbook_crud.get_textbooks(11), [])
 
 
 if __name__ == "__main__":

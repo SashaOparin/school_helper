@@ -11,6 +11,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from config.settings import is_admin
 from config.states import BOOK_PDF, BOOK_PHOTOS, BOOK_TOC
 from db import textbook_crud
 from db.users_crud import get_user
@@ -58,6 +59,10 @@ MAX_BOOK_PHOTO_BYTES = 5 * 1024 * 1024
 BOOK_LIST_EMPTY_TEXT = (
     "Учебников пока нет.\n"
     "Загрузите PDF — он появится здесь вместе со статусом распознавания."
+)
+BOOK_ADMIN_ONLY_TEXT = (
+    "Учебники добавляет только администрация.\n"
+    "Если нужного учебника нет — напишите, и его добавят."
 )
 
 # Сильные ссылки на фоновые задачи: иначе сборщик мусора может их снять.
@@ -142,8 +147,20 @@ async def _send_or_edit(
 async def start_book_upload(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
-    """Начать загрузку нового учебника."""
+    """Начать загрузку нового учебника (только для администратора)."""
     _clear_upload(context)
+    if not is_admin(update.effective_user.id):
+        await _send_or_edit(
+            update,
+            context,
+            BOOK_ADMIN_ONLY_TEXT,
+            _markup(
+                [[InlineKeyboardButton("Назад", callback_data="settings_menu")]]
+            ),
+        )
+        from config.states import SETTINGS
+
+        return SETTINGS
     await _send_or_edit(update, context, BOOK_PDF_TEXT, _back_markup())
     return BOOK_PDF
 
@@ -157,6 +174,18 @@ def _clear_upload(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def start_cover_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _clear_upload(context)
+    if not is_admin(update.effective_user.id):
+        await _send_or_edit(
+            update,
+            context,
+            BOOK_ADMIN_ONLY_TEXT,
+            _markup(
+                [[InlineKeyboardButton("Назад", callback_data="settings_menu")]]
+            ),
+        )
+        from config.states import SETTINGS
+
+        return SETTINGS
     await _send_or_edit(update, context, BOOK_PHOTO_STEPS[0], _toc_back_markup())
     return BOOK_PHOTOS
 
@@ -194,6 +223,18 @@ async def _save_photo_book(user_id: int, metadata: dict, titles: list[str]) -> t
 
 
 async def handle_cover_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        await _send_or_edit(
+            update,
+            context,
+            BOOK_ADMIN_ONLY_TEXT,
+            _markup(
+                [[InlineKeyboardButton("Назад", callback_data="settings_menu")]]
+            ),
+        )
+        from config.states import SETTINGS
+
+        return SETTINGS
     images = context.user_data.setdefault("book_cover_images", [])
     try:
         image = await _photo_data_url(update)
@@ -406,6 +447,18 @@ async def handle_book_document(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
     """Скачать документ Telegram, сохранить PDF и сообщить статус распознавания."""
+    if not is_admin(update.effective_user.id):
+        # Ученик не может создавать учебники даже прямой отправкой PDF.
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_ADMIN_ONLY_TEXT,
+            reply_markup=_markup(
+                [[InlineKeyboardButton("Назад", callback_data="settings_menu")]]
+            ),
+        )
+        from config.states import SETTINGS
+
+        return SETTINGS
     document = update.effective_message.document
     if document is None:
         await context.bot.send_message(
@@ -591,6 +644,18 @@ async def upload_toc_prompt(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
     """Принять фото оглавления из карточки книги или после импорта PDF."""
+    if not is_admin(update.effective_user.id):
+        await _send_or_edit(
+            update,
+            context,
+            BOOK_ADMIN_ONLY_TEXT,
+            _markup(
+                [[InlineKeyboardButton("Назад", callback_data="settings_menu")]]
+            ),
+        )
+        from config.states import SETTINGS
+
+        return SETTINGS
     query = update.callback_query
     data = getattr(query, "data", None)
     text = BOOK_TOC_TEXT
@@ -649,6 +714,17 @@ async def handle_toc_photo(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
     """Распознать фото оглавления и сохранить темы текущего учебника."""
+    if not is_admin(update.effective_user.id):
+        await context.bot.send_message(
+            chat_id=update.effective_chat.id,
+            text=BOOK_ADMIN_ONLY_TEXT,
+            reply_markup=_markup(
+                [[InlineKeyboardButton("Назад", callback_data="settings_menu")]]
+            ),
+        )
+        from config.states import SETTINGS
+
+        return SETTINGS
     if not context.user_data.get("book_textbook_id") and not context.user_data.get("book_pdf"):
         await _send_or_edit(update, context, BOOK_PDF_TEXT, _back_markup())
         return BOOK_PDF
@@ -689,21 +765,23 @@ def _short(text: object, limit: int = 60) -> str:
 
 async def _book_list_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
     """Текст и клавиатура экрана «Мои учебники»."""
+    can_manage = is_admin(user_id)
     books = await list_user_books(user_id, include_pending=True)
     if not books:
-        return BOOK_LIST_EMPTY_TEXT, _markup(
-            [
+        rows: list[list[InlineKeyboardButton]] = []
+        if can_manage:
+            rows.append(
                 [
                     InlineKeyboardButton(
                         "Загрузить учебник", callback_data="book_start"
                     )
-                ],
-                [InlineKeyboardButton("Назад", callback_data="settings_menu")],
-            ]
-        )
+                ]
+            )
+        rows.append([InlineKeyboardButton("Назад", callback_data="settings_menu")])
+        return BOOK_LIST_EMPTY_TEXT, _markup(rows)
 
     lines = ["📚 Мои учебники", ""]
-    rows: list[list[InlineKeyboardButton]] = []
+    rows = []
     for number, book in enumerate(books, start=1):
         subject = _short(book["subject"], 40) or "Без предмета"
         title = _short(book["title"], 60) or "Без названия"
@@ -716,18 +794,20 @@ async def _book_list_view(user_id: int) -> tuple[str, InlineKeyboardMarkup]:
                 InlineKeyboardButton(f"Добавить PDF к учебнику {number}", callback_data=f"book_attach:{book['id']}")
             ])
         lines.append("   " + " · ".join(detail for detail in details if detail))
-        rows.append(
-            [
-                InlineKeyboardButton(
-                    f"Удалить {number}: {str(book.get('subject') or 'учебник')[:18]}",
-                    callback_data=f"book_del:{book['id']}",
-                )
-            ]
-        )
+        if can_manage:
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        f"Удалить {number}: {str(book.get('subject') or 'учебник')[:18]}",
+                        callback_data=f"book_del:{book['id']}",
+                    )
+                ]
+            )
     rows.append([InlineKeyboardButton("Обновить", callback_data="book_list")])
-    rows.append(
-        [InlineKeyboardButton("Загрузить ещё", callback_data="book_start")]
-    )
+    if can_manage:
+        rows.append(
+            [InlineKeyboardButton("Загрузить ещё", callback_data="book_start")]
+        )
     rows.append([InlineKeyboardButton("Назад", callback_data="settings_menu")])
     return "\n".join(lines), _markup(rows)
 
@@ -770,10 +850,18 @@ async def attach_book_pdf(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def confirm_book_delete(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ):
-    """Спросить подтверждение удаления учебника."""
+    """Спросить подтверждение удаления учебника (только для администратора)."""
     query = update.callback_query
     await safe_answer(query)
     user_id = update.effective_user.id
+    if not is_admin(user_id):
+        text, markup = await _book_list_view(user_id)
+        await safe_edit(
+            query,
+            text=f"{BOOK_ADMIN_ONLY_TEXT}\n\n{text}",
+            reply_markup=markup,
+        )
+        return BOOK_PDF
     textbook_id = _callback_id(query.data, "book_del:")
     book = (
         await textbook_crud.get_textbook(user_id, textbook_id)
@@ -816,6 +904,14 @@ async def delete_book(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await safe_answer(query)
     user_id = update.effective_user.id
+    if not is_admin(user_id):
+        text, markup = await _book_list_view(user_id)
+        await safe_edit(
+            query,
+            text=f"{BOOK_ADMIN_ONLY_TEXT}\n\n{text}",
+            reply_markup=markup,
+        )
+        return BOOK_PDF
     textbook_id = _callback_id(query.data, "book_del_yes:")
 
     note = "Учебник не найден или уже удалён."

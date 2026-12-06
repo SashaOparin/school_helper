@@ -1,5 +1,6 @@
 """Проверка PDF до сохранения: структура, опасные элементы и тайм-аут."""
 
+import os
 import tempfile
 import time
 import unittest
@@ -295,9 +296,12 @@ class HandlerGuardTests(unittest.IsolatedAsyncioTestCase):
             book_upload, "_convert_textbook", new=self.convert
         )
         self.convert_patch.start()
+        self.admin_patch = patch.dict(os.environ, {"ADMIN_IDS": "10"})
+        self.admin_patch.start()
 
     async def asyncTearDown(self):
         self.convert_patch.stop()
+        self.admin_patch.stop()
         self.save_patch.stop()
 
     async def _reject(self, payload: bytes, filename: str = "book.pdf"):

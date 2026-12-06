@@ -1,6 +1,7 @@
 """Проверки статуса распознавания, списка «Мои учебники» и удаления PDF."""
 
 import asyncio
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -76,6 +77,7 @@ class BookDeleteTestCase(unittest.IsolatedAsyncioTestCase):
         self.patches = [
             patch.object(textbook_crud, "DB_PATH", self.db_path),
             patch.object(book_store, "storage_root", return_value=self.storage),
+            patch.dict(os.environ, {"ADMIN_IDS": "10"}),
         ]
         for item in self.patches:
             item.start()
@@ -272,7 +274,7 @@ class MyBooksScreenTests(BookDeleteTestCase):
         self.assertFalse(path.exists())
 
     async def test_foreign_delete_callback_keeps_book(self):
-        """Чужой ученик видит «не найден», данные и файл целы."""
+        """Не-админ не может удалить: видит отказ, данные и файл целы."""
         path = self.make_book_file()
         textbook_id = await self.create_book(local_path=str(path))
         update = callback_update(f"book_del_yes:{textbook_id}", user_id=99)
@@ -280,9 +282,27 @@ class MyBooksScreenTests(BookDeleteTestCase):
         await book_upload.delete_book(update, callback_context())
 
         kwargs = update.callback_query.edit_message_text.await_args.kwargs
-        self.assertIn("не найден", kwargs["text"])
+        self.assertIn("только администрация", kwargs["text"])
         self.assertEqual(await self.counts(), (1, 5, 0))
         self.assertTrue(path.exists())
+
+    async def test_non_admin_list_has_no_manage_buttons(self):
+        """Ученику в «Мои учебники» не показываются загрузка и удаление."""
+        path = self.make_book_file()
+        await self.create_book(user_id=99, local_path=str(path))
+        update = callback_update("book_list", user_id=99)
+
+        await book_upload.show_my_books(update, callback_context())
+
+        kwargs = update.callback_query.edit_message_text.await_args.kwargs
+        labels = [
+            button.text
+            for row in kwargs["reply_markup"].inline_keyboard
+            for button in row
+        ]
+        self.assertFalse(any(label.startswith("Удалить") for label in labels))
+        self.assertNotIn("Загрузить ещё", labels)
+        self.assertIn("Обновить", labels)
 
 
 class UploadStatusTests(BookDeleteTestCase):

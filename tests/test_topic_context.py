@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -592,6 +593,7 @@ class BookUploadConversionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(
                     book_upload, "book_to_md", create=True
                 ) as book_to_md_mock,
+                patch.dict(os.environ, {"ADMIN_IDS": "42"}),
             ):
                 book_to_md_mock.convert = convert
                 result = await book_upload.handle_book_document(update, context)
@@ -639,6 +641,7 @@ class BookUploadConversionTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(book_upload, "save_pdf", new=AsyncMock(return_value=saved)),
                 patch.object(book_upload.book_to_md, "convert", new=convert),
                 patch.object(book_upload.asyncio, "create_task", new=track_task),
+                patch.dict(os.environ, {"ADMIN_IDS": "42"}),
             ):
                 try:
                     result = await book_upload.handle_book_document(update, context)

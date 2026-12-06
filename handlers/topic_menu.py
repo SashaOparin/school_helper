@@ -23,6 +23,7 @@ from telegram import InaccessibleMessage, InlineKeyboardButton, InlineKeyboardMa
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from config.settings import is_admin
 from config.states import GPT, MAIN_MENU
 from db.schedule_crud import get_schedule_item_by_id, get_schedule_items
 from db.textbook_crud import (
@@ -624,23 +625,35 @@ async def open_subject_study(update: Update, context: ContextTypes.DEFAULT_TYPE)
             None,
         )
     if textbook is None:
-        await _send(
-            update,
-            context,
-            f"{NO_TEXTBOOK_TEXT}\n"
-            f"По предмету «{subject_name}» загрузите PDF учебника — "
-            "после этого появятся темы.",
-            reply_markup=InlineKeyboardMarkup(
-                [
+        if is_admin(user_id):
+            await _send(
+                update,
+                context,
+                f"{NO_TEXTBOOK_TEXT}\n"
+                f"По предмету «{subject_name}» загрузите PDF учебника — "
+                "после этого появятся темы.",
+                reply_markup=InlineKeyboardMarkup(
                     [
-                        InlineKeyboardButton(
-                            "Загрузить учебник", callback_data="book_start"
-                        )
-                    ],
-                    [InlineKeyboardButton("В меню", callback_data="main_menu")],
-                ]
-            ),
-        )
+                        [
+                            InlineKeyboardButton(
+                                "Загрузить учебник", callback_data="book_start"
+                            )
+                        ],
+                        [InlineKeyboardButton("В меню", callback_data="main_menu")],
+                    ]
+                ),
+            )
+        else:
+            await _send(
+                update,
+                context,
+                f"{NO_TEXTBOOK_TEXT}\n"
+                f"По предмету «{subject_name}» учебник пока не добавлен. "
+                "Учебники добавляет администрация — напишите, и его добавят.",
+                reply_markup=InlineKeyboardMarkup(
+                    [[InlineKeyboardButton("В меню", callback_data="main_menu")]]
+                ),
+            )
         return MAIN_MENU
 
     # «К предметам» с экрана тем вернёт к выбору предметов, а не в меню.

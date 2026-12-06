@@ -1,5 +1,6 @@
 """Вход в учёбу из расписания: карточка предмета, темы и домашнее задание."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,10 +53,13 @@ class ScheduleToTopicsTestCase(unittest.IsolatedAsyncioTestCase):
         self.db_path = str(Path(self.temp_dir.name) / "study.db")
         self.db_path_patch = patch.object(textbook_crud, "DB_PATH", self.db_path)
         self.db_path_patch.start()
+        self.admin_patch = patch.dict(os.environ, {"ADMIN_IDS": "10"})
+        self.admin_patch.start()
         await textbook_crud.ensure_tables()
 
     async def asyncTearDown(self):
         self.db_path_patch.stop()
+        self.admin_patch.stop()
         self.temp_dir.cleanup()
 
     async def add_book(self, subject="Математика", count=3):
@@ -173,6 +177,22 @@ class SubjectStudyTests(ScheduleToTopicsTestCase):
         self.assertIn("Учебник по предмету не загружен.", screen_text(update))
         callbacks = [button.callback_data for button in buttons(update)]
         self.assertIn("book_start", callbacks)
+        self.assertIn("main_menu", callbacks)
+
+    async def test_subject_without_textbook_non_admin_sees_notice(self):
+        """Ученику без учебника не предлагается загрузка, только уведомление."""
+        update = callback_update(f"subj_study:{SUBJECT_ID}")
+        context = callback_context()
+        with (
+            self.patch_subject(subject="Химия"),
+            patch.dict(os.environ, {"ADMIN_IDS": ""}),
+        ):
+            result = await topic_menu.open_subject_study(update, context)
+
+        self.assertEqual(result, MAIN_MENU)
+        self.assertIn("Учебник по предмету не загружен.", screen_text(update))
+        callbacks = [button.callback_data for button in buttons(update)]
+        self.assertNotIn("book_start", callbacks)
         self.assertIn("main_menu", callbacks)
 
     async def test_description_adds_homework_line_and_ask_button(self):
