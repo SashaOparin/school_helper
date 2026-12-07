@@ -76,7 +76,7 @@ class ProgramsRolesTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_program_create_and_activate(self):
         program_id = await programs_crud.create_program(
-            "Учебный план 7И", grade=7, school_name="Школа №1"
+            "Учебный план Тестовый", grade=7, school_name="Школа №1"
         )
 
         async with aiosqlite.connect(self.db_path) as db:
@@ -86,7 +86,7 @@ class ProgramsRolesTests(unittest.IsolatedAsyncioTestCase):
                 (program_id,),
             )
             row = await cursor.fetchone()
-        self.assertEqual(row, ("Учебный план 7И", 7, "Школа №1", "school_plan", "draft"))
+        self.assertEqual(row, ("Учебный план Тестовый", 7, "Школа №1", "school_plan", "draft"))
 
         self.assertTrue(await programs_crud.set_program_status(program_id, "active"))
         async with aiosqlite.connect(self.db_path) as db:
