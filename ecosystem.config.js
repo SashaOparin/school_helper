@@ -2,7 +2,7 @@ const path = require("node:path");
 
 const common = {
   cwd: __dirname,
-  interpreter: path.join(__dirname, "env", "bin", "python"),
+  interpreter: path.join(__dirname, "venv", "bin", "python"),
   exec_mode: "fork",
   instances: 1,
   kill_timeout: 10000,

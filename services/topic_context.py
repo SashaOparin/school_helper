@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import logging
 from pathlib import Path
 import re
+import sqlite3
 import sys
 
 import aiosqlite
@@ -547,6 +548,111 @@ async def _summarize_section(text: str) -> str:
     return SUMMARY_PREFIX + "\n" + "\n".join(summaries)
 
 
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+
+
+def _clean_node_body(text) -> str:
+    cleaned = _MD_IMAGE_RE.sub("", str(text or ""))
+    cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+    return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+
+
+def _toc_node_context(textbook_id: int, topic_title: str) -> str:
+    """Текст параграфа из уже разобранного дерева ``toc_nodes``, без обращения к MD/PDF."""
+    try:
+        book_id = int(textbook_id)
+    except (TypeError, ValueError):
+        return ""
+    if book_id <= 0 or not str(topic_title or "").strip():
+        return ""
+
+    db_file = Path(textbook_crud.DB_PATH).resolve().as_posix()
+    try:
+        connection = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True, timeout=5)
+        try:
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='toc_nodes'"
+            ).fetchone()
+            if not exists:
+                return ""
+            rows = connection.execute(
+                """
+                SELECT id, parent_id, level, number, title, body, exercises
+                FROM toc_nodes
+                WHERE textbook_id = ? AND level IN ('section', 'item')
+                ORDER BY position, id
+                """,
+                (book_id,),
+            ).fetchall()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        logger.warning("Не удалось прочитать дерево оглавлений книги %s", book_id, exc_info=True)
+        return ""
+
+    children_by_parent: dict[int, list[tuple]] = {}
+    for row in rows:
+        if row[1]:
+            children_by_parent.setdefault(int(row[1]), []).append(row)
+
+    target_key = _title_key(topic_title)
+    target_words = _title_words(target_key)
+    target_number = _target_number(topic_title)
+
+    best_row = None
+    best_text = ""
+    best_score = 0.0
+    for row in rows:
+        _, _, level, number, title, body, exercises = row
+        node_key = _title_key(title)
+        node_words = _title_words(node_key)
+        overlap = (
+            len(target_words & node_words) / len(target_words)
+            if target_words
+            else (1.0 if node_key and node_key == target_key else 0.0)
+        )
+        if overlap < 0.5 and not (node_key and node_key == target_key):
+            continue
+        score = overlap * 100
+        if target_number is not None and str(number).strip() == str(target_number):
+            score += 15
+        if level == "section":
+            score += 2
+
+        body_text = _clean_node_body(body)
+        exercises_text = _clean_node_body(exercises)
+        children = children_by_parent.get(int(row[0]), []) if level == "section" else []
+        if level == "section" and not body_text and children:
+            body_text = "\n\n".join(
+                part
+                for part in (
+                    f"{child[3]}. {child[4]}\n{_clean_node_body(child[5])}".strip()
+                    if _clean_node_body(child[5])
+                    else ""
+                    for child in children
+                )
+                if part
+            )
+            exercises_text = "\n\n".join(
+                text for text in (_clean_node_body(child[6]) for child in children) if text
+            )
+
+        full_text = str(title or "").strip()
+        if body_text:
+            full_text = f"{full_text}\n\n{body_text}" if full_text else body_text
+        if exercises_text:
+            full_text = f"{full_text}\n\nУпражнения\n\n{exercises_text}"
+        if len(full_text.strip()) < 60:
+            continue
+        score += 5
+        if score > best_score:
+            best_score = score
+            best_row = row
+            best_text = full_text.strip()
+
+    return best_text if best_row is not None and best_score >= 50 else ""
+
+
 async def get_topic_context(
     user_id: int,
     topic_title: str,
@@ -589,6 +695,12 @@ async def get_topic_context(
     cached = await _read_cached(user_id, textbook_id, topic_title)
     if cached is not None:
         return cached
+
+    node_text = await asyncio.to_thread(_toc_node_context, textbook_id, topic_title)
+    if node_text:
+        result = _smart_excerpt(node_text, max_chars)
+        await _write_cached(user_id, textbook_id, topic_title, result)
+        return result
 
     local_path = str(book.get("local_path") or "").strip()
     if not local_path:
@@ -769,6 +881,9 @@ async def get_chapter_excerpt(
         return ""
     if not isinstance(book, dict):
         return ""
+    node_text = await asyncio.to_thread(_toc_node_context, int(textbook_id), topic_title)
+    if node_text:
+        return _smart_excerpt(node_text, limit or DEFAULT_MAX_CHARS)
     md_path = _md_path_from(book)
     if md_path is None:
         return ""

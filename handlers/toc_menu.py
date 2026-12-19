@@ -244,7 +244,7 @@ def _chunks(text: str, limit: int = TEXT_CHUNK) -> list[str]:
     return parts
 
 
-def _fit_message(text: str, limit: int = 4000) -> str:
+def _fit_message(text: str, limit: int = 3800) -> str:
     """Обрезать только под жёсткий лимит Telegram и только по границе фразы."""
     text = text or ""
     if len(text) <= limit:
@@ -920,13 +920,16 @@ async def send_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     target = summary_target(len(item["body"]))
     try:
         summary = (
-            await llm.ask(
-                system=SUMMARY_SYSTEM.format(limit=target),
-                user=item["body"],
-                max_tokens=summary_max_tokens(target),
+            await asyncio.wait_for(
+                llm.ask(
+                    system=SUMMARY_SYSTEM.format(limit=target),
+                    user=_strip_images(item["body"]),
+                    max_tokens=summary_max_tokens(target),
+                ),
+                timeout=90,
             )
         ).strip()
-    except llm.LLMError as exc:
+    except (llm.LLMError, asyncio.TimeoutError) as exc:
         logger.warning("Пересказ пункта: %s", type(exc).__name__)
         await _show(update, context, "Модель не ответила. Попробуйте позже.", markup)
         return MAIN_MENU
@@ -978,6 +981,16 @@ async def start_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         ),
         None,
     )
+    if index is None and str(section.get("title") or "").strip():
+        wanted_title = str(section["title"]).strip().casefold()
+        index = next(
+            (
+                number
+                for number, topic in enumerate(topics)
+                if wanted_title in str(topic.get("title", "")).casefold()
+            ),
+            None,
+        )
     if index is None:
         await _show(
             update,

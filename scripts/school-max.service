@@ -1,0 +1,17 @@
+[Unit]
+Description=School Helper MAX bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/school_helper
+ExecStart=/opt/school_helper/venv/bin/python main_max.py
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

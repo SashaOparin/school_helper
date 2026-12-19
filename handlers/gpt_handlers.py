@@ -130,11 +130,15 @@ async def generate_and_send_answer(
 
     # Транспорт — services.llm (Kimi): промпт и история диалога те же.
     topic_title = context.user_data.get("topic_title") or ""
-    topic_text = (
-        await get_topic_context(user_id, topic_title)
-        if user_id and topic_title
-        else ""
-    )
+    topic_text = ""
+    if user_id and topic_title:
+        try:
+            topic_text = await asyncio.wait_for(
+                get_topic_context(user_id, topic_title), timeout=25
+            )
+        except Exception as exc:  # noqa: BLE001 — контекст не должен отменять ответ модели
+            logger.warning("Ассистент: контекст темы недоступен: %s", type(exc).__name__)
+            topic_text = ""
     system_prompt = (
         f"Ты ассистент школьника {context.user_data.get('class_user', '')} класса. "
         + (
@@ -390,7 +394,17 @@ async def ask_gpt(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 timeout=45,
             )
         except Exception:
-            await message.edit_text("Ответ не получен. Попробуй позже.")
+            try:
+                await message.edit_text("Ответ не получен. Попробуй позже.")
+            except Exception:  # noqa: BLE001 — последний шанс ответить новым сообщением
+                try:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text="Ответ не получен. Попробуй позже.",
+                        reply_markup=InlineKeyboardMarkup([mode_exit_buttons(context)]),
+                    )
+                except Exception:  # noqa: BLE001 — сеть недоступна
+                    logger.warning("Ассистент: не удалось сообщить об ошибке", exc_info=True)
         finally:
             context.user_data.pop("gpt_busy", None)
 

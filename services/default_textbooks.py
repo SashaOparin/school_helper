@@ -180,6 +180,97 @@ async def publish_book(grade: int, subject: str, book_id: int) -> None:
         await db.commit()
 
 
+_PART_RE = re.compile(r"(?:часть|ч\.)\s*(\d+)", re.IGNORECASE)
+
+
+def _part_number(*values) -> int | None:
+    for value in values:
+        match = _PART_RE.search(str(value or ""))
+        if match:
+            return int(match.group(1))
+    return None
+
+
+async def _copy_book_structure(db, source_id: int, new_id: int, tables: set[str]) -> None:
+    """Перенести в копию учебника дерево оглавлений, вердикт структуры и сдвиг страниц."""
+    if "toc_nodes" in tables:
+        cursor = await db.execute(
+            """
+            SELECT id, parent_id, level, number, title, body, exercises,
+                   position, page_start, page_end
+            FROM toc_nodes
+            WHERE textbook_id = ?
+            ORDER BY id
+            """,
+            (source_id,),
+        )
+        rows = await cursor.fetchall()
+        if rows:
+            id_map: dict[int, int] = {}
+            for old_id, parent_id, level, number, title, body, exercises, position, page_start, page_end in rows:
+                new_parent = id_map.get(int(parent_id)) if parent_id else parent_id
+                insert_cur = await db.execute(
+                    """
+                    INSERT INTO toc_nodes
+                        (textbook_id, parent_id, level, number, title, body, exercises,
+                         position, page_start, page_end)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (new_id, new_parent, level, number, title, body, exercises, position, page_start, page_end),
+                )
+                id_map[int(old_id)] = int(insert_cur.lastrowid)
+
+    if "structure_ok" in tables:
+        await db.execute(
+            """
+            INSERT OR REPLACE INTO structure_ok (textbook_id, ok, checked_at)
+            SELECT ?, ok, CURRENT_TIMESTAMP FROM structure_ok WHERE textbook_id = ?
+            """,
+            (new_id, source_id),
+        )
+    if "page_offsets" in tables:
+        await db.execute(
+            """
+            INSERT OR REPLACE INTO page_offsets (textbook_id, offset, checked)
+            SELECT ?, offset, checked FROM page_offsets WHERE textbook_id = ?
+            """,
+            (new_id, source_id),
+        )
+
+
+async def _copy_topics_or_tree(db, source_id: int, new_id: int, tables: set[str]) -> None:
+    cursor = await db.execute(
+        "SELECT COUNT(*) FROM topics WHERE textbook_id = ?", (source_id,)
+    )
+    (topic_count,) = await cursor.fetchone()
+    if topic_count:
+        await db.execute(
+            """
+            INSERT INTO topics (textbook_id, position, title)
+            SELECT ?, position, title FROM topics WHERE textbook_id = ?
+            """,
+            (new_id, source_id),
+        )
+        return
+    if "toc_nodes" not in tables:
+        return
+    cursor = await db.execute(
+        """
+        SELECT number, title FROM toc_nodes
+        WHERE textbook_id = ? AND level = 'section'
+        ORDER BY parent_id, position, id
+        """,
+        (source_id,),
+    )
+    sections = await cursor.fetchall()
+    for position, (number, title) in enumerate(sections):
+        topic_title = f"§ {number}. {title}" if str(number).strip() else str(title)
+        await db.execute(
+            "INSERT INTO topics (textbook_id, position, title) VALUES (?, ?, ?)",
+            (new_id, position, topic_title),
+        )
+
+
 async def give_default_books(user_id: int) -> None:
     """Add the published default books for subjects without a personal PDF."""
     if not Path(textbook_crud.DB_PATH).is_file():
@@ -187,16 +278,24 @@ async def give_default_books(user_id: int) -> None:
 
     async with aiosqlite.connect(textbook_crud.DB_PATH) as db:
         await db.execute("PRAGMA foreign_keys = ON")
+        cursor = await db.execute(
+            """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name IN ('toc_nodes', 'structure_ok', 'page_offsets')
+            """
+        )
+        tables = {row[0] for row in await cursor.fetchall()}
         await db.execute("BEGIN IMMEDIATE")
 
         cursor = await db.execute(
             """
-            SELECT b.id, i.subject, b.title, b.author, b.local_path
+            SELECT DISTINCT b.id, i.subject, b.title, b.author, b.local_path
             FROM programs AS p
             JOIN program_items AS i ON i.program_id = p.id
             JOIN textbooks AS b ON b.id = i.textbook_id
             WHERE p.source = ? AND p.status = 'active'
               AND b.status = 'ready'
+            ORDER BY b.id
             """,
             (PROGRAM_SOURCE,),
         )
@@ -205,19 +304,59 @@ async def give_default_books(user_id: int) -> None:
             return
 
         cursor = await db.execute(
-            "SELECT subject, local_path FROM textbooks WHERE user_id = ?",
+            "SELECT subject, local_path, title, author FROM textbooks WHERE user_id = ?",
             (user_id,),
         )
+        existing_by_subject: dict[str, list[tuple[str, str, str]]] = {}
+        for subject, path, title, author in await cursor.fetchall():
+            existing_by_subject.setdefault(subject_key(subject), []).append(
+                (str(path or ""), str(title or ""), str(author or ""))
+            )
         subjects = {
-            subject_key(subject)
-            for subject, path in await cursor.fetchall()
-            if path and Path(path).is_file()
+            key
+            for key, rows in existing_by_subject.items()
+            if any(path and Path(path).is_file() for path, _, _ in rows)
         }
 
+        default_paths: dict[str, set[str]] = {}
+        for _, subject, _, _, path in defaults:
+            if path:
+                default_paths.setdefault(subject_key(subject), set()).add(str(path))
+
+        seen_sources: set[int] = set()
         for source_id, subject, title, author, path in defaults:
-            key = subject_key(subject)
-            if key in subjects or not path or not Path(path).is_file():
+            source_id = int(source_id)
+            if source_id in seen_sources:
                 continue
+            seen_sources.add(source_id)
+            key = subject_key(subject)
+            if not path or not Path(path).is_file():
+                continue
+
+            part = _part_number(title, author)
+            existing = existing_by_subject.setdefault(key, [])
+            default_paths_for_key = default_paths.get(key, set())
+
+            if part is None:
+                if key in subjects:
+                    continue
+            else:
+                personal_whole = any(
+                    existing_path
+                    and existing_path not in default_paths_for_key
+                    and _part_number(existing_title, existing_author) is None
+                    for existing_path, existing_title, existing_author in existing
+                )
+                if personal_whole:
+                    continue
+                if any(existing_path == path for existing_path, _, _ in existing):
+                    continue
+                if any(
+                    _part_number(existing_title, existing_author) == part
+                    for existing_path, existing_title, existing_author in existing
+                    if existing_path in default_paths_for_key
+                ):
+                    continue
 
             cursor = await db.execute(
                 """
@@ -227,14 +366,12 @@ async def give_default_books(user_id: int) -> None:
                 """,
                 (user_id, user_id, subject, title, author, path),
             )
-            await db.execute(
-                """
-                INSERT INTO topics (textbook_id, position, title)
-                SELECT ?, position, title FROM topics WHERE textbook_id = ?
-                """,
-                (cursor.lastrowid, source_id),
-            )
-            subjects.add(key)
+            new_id = int(cursor.lastrowid)
+            await _copy_topics_or_tree(db, source_id, new_id, tables)
+            await _copy_book_structure(db, source_id, new_id, tables)
+            existing.append((str(path), str(title or ""), str(author or "")))
+            if part is None:
+                subjects.add(key)
 
         await db.commit()
 
