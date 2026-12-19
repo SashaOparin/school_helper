@@ -436,3 +436,121 @@ class MaxCallbackAndDeleteTests(unittest.IsolatedAsyncioTestCase):
         transport._messages[777] = "mid.cb.1"
         deleted = await app.bot.delete_message(-USER["user_id"], 777)
         self.assertFalse(deleted)
+
+
+class QuizDuplicateAndSchedulePlainTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quiz_cooldown_blocks_queued_duplicate_start(self):
+        import time as _time
+        from handlers import victorina_handlers as vh
+        from config.states import GET_VICTOR_ANSWER
+
+        questions = [
+            {"question": f"Q{i}", "answers": ["А", "Б", "В", "Г"], "correct_answer": "А"}
+            for i in range(5)
+        ]
+        ctx = SimpleNamespace(
+            user_data={
+                "question_list": questions,
+                "num_quest": 0,
+                "quiz_last_started_at": _time.monotonic(),
+            }
+        )
+        upd = SimpleNamespace(callback_query=None, effective_message=None)
+        with patch.object(vh, "get_victorina", new=AsyncMock()) as get_db:
+            state = await vh.victor_asver(upd, ctx)
+        self.assertEqual(state, GET_VICTOR_ANSWER)
+        get_db.assert_not_awaited()
+
+    async def test_quiz_stale_message_click_ignored_and_again_reshuffles(self):
+        from handlers import victorina_handlers as vh
+        from config.states import GET_VICTOR_ANSWER
+
+        questions = [
+            {"question": f"Q{i}", "answers": ["А", "Б", "В", "Г"], "correct_answer": "А"}
+            for i in range(5)
+        ]
+        ctx = SimpleNamespace(
+            user_data={
+                "question_list": questions,
+                "num_quest": 0,
+                "win": 0,
+                "wrong_answers": [],
+                "quiz_active_message_id": 500,
+            }
+        )
+        query = SimpleNamespace(
+            data="v:0:0.",
+            message=SimpleNamespace(id=499, message_id=499),
+            answer=AsyncMock(),
+            edit_message_text=AsyncMock(),
+        )
+        upd = SimpleNamespace(
+            callback_query=query,
+            effective_chat=SimpleNamespace(id=10),
+            effective_user=SimpleNamespace(id=-10),
+        )
+        state = await vh.get_ansver(upd, ctx)
+        self.assertEqual(state, GET_VICTOR_ANSWER)
+        self.assertEqual(ctx.user_data["win"], 0)
+        self.assertEqual(ctx.user_data["num_quest"], 0)
+        query.edit_message_text.assert_not_awaited()
+
+        ctx.user_data["quiz_active_message_id"] = None
+        with patch.object(vh.random, "shuffle", wraps=vh.random.shuffle) as shuf:
+            with patch.object(vh, "ask_question", new=AsyncMock(return_value=GET_VICTOR_ANSWER)):
+                await vh.victor_again(SimpleNamespace(callback_query=query), ctx)
+        self.assertEqual(shuf.call_count, 5)
+
+    async def test_schedule_max_is_plain_without_links_and_tg_keeps_links(self):
+        from handlers import schedule as sh
+
+        items = [
+            {
+                "id": 1,
+                "subject": "География",
+                "day": "среда",
+                "number_subject": 2,
+                "start_time": "08:55",
+                "end_time": "09:35",
+                "status": "active",
+                "room": "12",
+                "description": "",
+            }
+        ]
+        for domain, expect_links in (("max.ru", False), ("t.me", True)):
+            query = SimpleNamespace(
+                data="open_schedule",
+                message=SimpleNamespace(message_id=10),
+                answer=AsyncMock(),
+                edit_message_text=AsyncMock(),
+            )
+            upd = SimpleNamespace(
+                callback_query=query,
+                effective_user=SimpleNamespace(id=42),
+                effective_chat=SimpleNamespace(id=-42),
+            )
+            bot = SimpleNamespace(
+                get_me=AsyncMock(return_value=SimpleNamespace(username="some_bot")),
+                send_message=AsyncMock(return_value=SimpleNamespace(message_id=11)),
+            )
+            ctx = SimpleNamespace(
+                user_data={},
+                bot_data={"deep_link_domain": domain},
+                bot=bot,
+            )
+            with patch.object(sh, "get_schedule_items", new=AsyncMock(return_value=items)):
+                state = await sh.open_schedule(upd, ctx)
+            self.assertIsNotNone(state)
+            call_kw = query.edit_message_text.await_args.kwargs
+            text = call_kw.get("text") or (query.edit_message_text.await_args.args[0] if query.edit_message_text.await_args.args else "")
+            if expect_links:
+                self.assertEqual(call_kw.get("parse_mode"), "HTML")
+                self.assertIn("<a href=", text)
+            else:
+                self.assertIsNone(call_kw.get("parse_mode"))
+                self.assertNotIn("<a", text)
+                self.assertNotIn("<i>", text)
+                self.assertNotIn("http", text)
+                self.assertNotIn("Нажмите на урок", text)
+                self.assertIn("География", text)
+                self.assertIn("08:55", text)

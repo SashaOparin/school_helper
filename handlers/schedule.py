@@ -478,6 +478,16 @@ DAY_ORDER = {
 CLOCK_PATTERN = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
+def _is_max_context(context) -> bool:
+    bot_data = getattr(context, "bot_data", None) or {}
+    return bot_data.get("deep_link_domain") == "max.ru"
+
+
+def _plain_schedule_text(text: str) -> str:
+    cleaned = re.sub(r"</?[a-zA-Z][^>]*>", "", str(text or ""))
+    return html.unescape(cleaned)
+
+
 def _text_width(text: str) -> int:
     """Длина сообщения в UTF-16 code units, как у лимита Telegram."""
     return len(text.encode("utf-16-le")) // 2
@@ -928,15 +938,17 @@ async def open_schedule(
     )
     markup = InlineKeyboardMarkup(keyboard)
 
+    is_max = _is_max_context(context)
     bot_username = None
-    try:
-        bot_username = (await context.bot.get_me()).username
-    except TelegramError as exc:
-        logger.warning("Could not get bot username: %s", type(exc).__name__)
+    if not is_max:
+        try:
+            bot_username = (await context.bot.get_me()).username
+        except TelegramError as exc:
+            logger.warning("Could not get bot username: %s", type(exc).__name__)
 
     subject_link_prefix = None
     time_link_prefix = None
-    if bot_username:
+    if bot_username and not is_max:
         domain = getattr(context, "bot_data", {}).get("deep_link_domain", "t.me")
         subject_link_prefix = html.escape(
             f"https://{domain}/{bot_username}?start=subject_", quote=True
@@ -997,9 +1009,12 @@ async def _send_schedule_parts(
 ):
     """Отправить части по порядку и поместить клавиатуру на последнюю."""
     query = update.callback_query
+    is_max = _is_max_context(context)
+    parse_mode = None if is_max else "HTML"
     chunk_ids = []
     first_message_id = None
-    for index, text in enumerate(parts):
+    for index, raw_text in enumerate(parts):
+        text = _plain_schedule_text(raw_text) if is_max else raw_text
         is_last = index == len(parts) - 1
         reply_markup = markup if is_last else None
         if index == 0 and query:
@@ -1007,7 +1022,7 @@ async def _send_schedule_parts(
                 query,
                 text=text,
                 reply_markup=reply_markup,
-                parse_mode="HTML",
+                parse_mode=parse_mode,
             )
             first_message_id = getattr(message, "message_id", None) or getattr(
                 getattr(query, "message", None), "message_id", None
@@ -1016,7 +1031,7 @@ async def _send_schedule_parts(
             message = await update.effective_message.reply_text(
                 text=text,
                 reply_markup=reply_markup,
-                parse_mode="HTML",
+                parse_mode=parse_mode,
             )
             first_message_id = getattr(message, "message_id", None)
         else:
@@ -1024,7 +1039,7 @@ async def _send_schedule_parts(
                 chat_id=update.effective_chat.id,
                 text=text,
                 reply_markup=reply_markup,
-                parse_mode="HTML",
+                parse_mode=parse_mode,
             )
             message_id = getattr(message, "message_id", None)
             if message_id is not None:

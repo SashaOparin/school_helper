@@ -95,10 +95,11 @@ async def poll(bot, transport, application, stop_event: asyncio.Event | None = N
             callback = event.get("callback") or {}
             sender = message.get("sender") or callback.get("user") or event.get("user") or {}
             logger.info(
-                "MAX event: type=%s mid=%s sender=%s",
+                "MAX event: type=%s mid=%s sender=%s payload=%.50s",
                 event.get("update_type"),
                 (message.get("body") or {}).get("mid") or callback.get("callback_id"),
                 sender.get("user_id"),
+                callback.get("payload"),
             )
             try:
                 for update in transport.updates(event, application.bot):

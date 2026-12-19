@@ -10,6 +10,7 @@ from telegram.ext import (
 import asyncio
 import logging
 import random
+import time
 
 from config.states import GET_VICTOR_TOPIC, GET_VICTOR_ANSWER, MAIN_MENU
 import json
@@ -38,6 +39,7 @@ async def get_topic_context(user_id: int, topic_title: str) -> str:
 logger = logging.getLogger(__name__)
 
 LLM_TIMEOUT_SECONDS = 90
+QUIZ_START_COOLDOWN_SECONDS = 30.0
 # Фрагмент учебника — необязательное обогащение. Конспект длинной главы сам
 # ходит в модель (services.topic_context), поэтому у него отдельная доля
 # бюджета: иначе экран ждал бы контекст дольше самой викторины.
@@ -180,6 +182,17 @@ async def victor_topic(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def victor_asver(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    now = time.monotonic()
+    last_start = context.user_data.get("quiz_last_started_at")
+    if last_start is not None and now - last_start < QUIZ_START_COOLDOWN_SECONDS:
+        logger.info(
+            "Викторина: повторный старт через %.2f с пропущен как дубль", now - last_start
+        )
+        if context.user_data.get("question_list") and context.user_data.get("num_quest", 0) < len(context.user_data["question_list"]):
+            return GET_VICTOR_ANSWER
+        return None
+    context.user_data["quiz_last_started_at"] = now
+
     tema = context.user_data.get("topic_title") or (
         update.effective_message.text if update.effective_message else ""
     )
@@ -195,7 +208,7 @@ async def victor_asver(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
     #пытаемся взять викторину из БД
     question_list = await get_victorina(class_num=class_user, topic=tema)
-    print(question_list)
+    logger.debug("Викторина: получено вопросов из БД: %s", len(question_list or []))
 
     # готовим викторину к задаванию вопросов
     if 'last_quest_id' in context.user_data:
@@ -306,7 +319,10 @@ async def ask_question(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = await context.bot.send_message(
         chat_id=update.effective_chat.id, text=question["question"], reply_markup=markup
     )
-    
+    active_id = getattr(message, "message_id", None) or getattr(message, "id", None)
+    if active_id is not None:
+        context.user_data["quiz_active_message_id"] = active_id
+
     return GET_VICTOR_ANSWER
 
 async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -324,6 +340,13 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return GET_VICTOR_ANSWER
         selected = questions[int(n)]["answers"][int(i)]
     except (ValueError, KeyError, IndexError, AttributeError, TypeError):
+        return GET_VICTOR_ANSWER
+
+    active_mid = context.user_data.get("quiz_active_message_id")
+    message_obj = getattr(query, "message", None)
+    msg_id = getattr(message_obj, "message_id", None) or getattr(message_obj, "id", None)
+    if active_mid is not None and msg_id is not None and msg_id != active_mid:
+        logger.info("Викторина: нажатие на устаревшее сообщение вопроса проигнорировано")
         return GET_VICTOR_ANSWER
 
     context.user_data['win'] = context.user_data.get('win', 0)  
@@ -433,6 +456,9 @@ async def victor_again(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["win"] = 0
     context.user_data["wrong_answers"] = []
     context.user_data.pop("last_quest_id", None)
+    for question in context.user_data["question_list"]:
+        if isinstance(question, dict) and isinstance(question.get("answers"), list):
+            random.shuffle(question["answers"])
     return await ask_question(update, context)
 
 
