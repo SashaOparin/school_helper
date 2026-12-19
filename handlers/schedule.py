@@ -1042,6 +1042,41 @@ async def open_subject_card_max(update: Update, context: ContextTypes.DEFAULT_TY
     return EDITING_DESC
 
 
+async def open_archive_max(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """MAX: список архивных уроков кнопками после нажатия «Вернуть из архива»."""
+    query = update.callback_query
+    await safe_answer(query)
+    items = await get_schedule_items(update.effective_user.id, include_archived=True)
+    archived = [row for row in (items or []) if isinstance(row, dict) and _is_archived(row)]
+    archived.sort(
+        key=lambda row: (
+            _max_day_index(row.get("day")) if _max_day_index(row.get("day")) is not None else 99,
+            _max_lesson_sort_key(row),
+        )
+    )
+
+    keyboard = []
+    for row in archived:
+        subject = " ".join(str(row.get("subject") or "").split()) or "Без названия"
+        if len(subject) > 30:
+            subject = subject[:29].rstrip() + "…"
+        day_name = MAX_SCHEDULE_DAYS[_max_day_index(row.get("day"))].capitalize() if _max_day_index(row.get("day")) is not None else str(row.get("day") or "")
+        label = f"{subject} · {day_name}" if day_name else subject
+        keyboard.append(
+            [InlineKeyboardButton(label, callback_data=f"restore_subject:{_row_id(row)}")]
+        )
+
+    keyboard.append([InlineKeyboardButton("Назад", callback_data="open_schedule")])
+    keyboard.append([InlineKeyboardButton("В главное меню", callback_data="main_menu")])
+    text = (
+        "Архив уроков. Выбери предмет, чтобы вернуть его в расписание:"
+        if archived
+        else "Архив уроков пуст."
+    )
+    await _show_max_schedule_screen(update, context, text, InlineKeyboardMarkup(keyboard))
+    return TEMPLES
+
+
 async def open_schedule(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -1093,23 +1128,25 @@ async def open_schedule(
         )
         return TEMPLES
 
-    # У архивного урока действие одно — вернуть его в активное расписание.
-    for item in archived_items:
-        item_id = _row_id(item)
-        if item_id < 1:
-            continue
-        title = " ".join(str(item.get("subject") or "").split()) or "без названия"
-        if len(title) > 40:
-            title = title[:39].rstrip() + "…"
-        keyboard.append(
-            [
-                InlineKeyboardButton(
-                    f"↩ Вернуть: {title}",
-                    callback_data=f"restore_subject:{item_id}",
-                )
-            ]
-        )
-    if _is_max_context(context):
+    is_max = _is_max_context(context)
+    # В MAX архив скрыт за одной кнопкой, в TG остаются кнопки у каждого урока.
+    if not is_max:
+        for item in archived_items:
+            item_id = _row_id(item)
+            if item_id < 1:
+                continue
+            title = " ".join(str(item.get("subject") or "").split()) or "без названия"
+            if len(title) > 40:
+                title = title[:39].rstrip() + "…"
+            keyboard.append(
+                [
+                    InlineKeyboardButton(
+                        f"↩ Вернуть: {title}",
+                        callback_data=f"restore_subject:{item_id}",
+                    )
+                ]
+            )
+    if is_max:
         keyboard.append(
             [
                 InlineKeyboardButton(
@@ -1118,6 +1155,15 @@ async def open_schedule(
                 )
             ]
         )
+        if archived_items:
+            keyboard.append(
+                [
+                    InlineKeyboardButton(
+                        "Вернуть из архива",
+                        callback_data="open_archive",
+                    )
+                ]
+            )
     keyboard.append(
         [
             InlineKeyboardButton(
@@ -1128,7 +1174,6 @@ async def open_schedule(
     )
     markup = InlineKeyboardMarkup(keyboard)
 
-    is_max = _is_max_context(context)
     bot_username = None
     if not is_max:
         try:

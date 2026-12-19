@@ -45,7 +45,8 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
                 "get_schedule_items",
                 new=AsyncMock(
                     side_effect=lambda uid, **kw: [
-                        copy.deepcopy(x) for x in LESSONS if x["tg_id"] == uid and x["status"] == "active"
+                        copy.deepcopy(x) for x in LESSONS
+                        if x["tg_id"] == uid and (kw.get("include_archived") or x["status"] == "active")
                     ]
                 ),
             ),
@@ -263,3 +264,76 @@ class TgScheduleUnchangedTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MaxArchiveButtonTests(MaxScheduleSchemeTests):
+    async def test_single_archive_button_and_restore_flow(self):
+        rows = copy.deepcopy(LESSONS)
+
+        async def fake_get(uid, include_archived=False):
+            return [
+                copy.deepcopy(x)
+                for x in rows
+                if x["tg_id"] == uid and (include_archived or x["status"] == "active")
+            ]
+
+        async def fake_restore(uid, lesson_id):
+            for x in rows:
+                if x["tg_id"] == uid and x["id"] == lesson_id and x["status"] == "archived":
+                    x["status"] = "active"
+                    return True
+            return False
+
+        with (
+            patch.object(schedule_handlers, "get_schedule_items", new=AsyncMock(side_effect=fake_get)),
+            patch.object(schedule_handlers, "restore_schedule_item", new=AsyncMock(side_effect=fake_restore)) as restore_mock,
+        ):
+            await self.click("open_schedule")
+            text, buttons = self.screen()
+            callbacks = [cb for _t, cb in buttons]
+            self.assertIn("open_archive", callbacks)
+            self.assertFalse(any(str(cb).startswith("restore_subject:") for cb in callbacks))
+
+            await self.click("open_archive")
+            text, buttons = self.screen()
+            self.assertIn("Архив уроков", text)
+            self.assertEqual(
+                buttons,
+                [
+                    ("Физика · Суббота", "restore_subject:99"),
+                    ("Назад", "open_schedule"),
+                    ("В главное меню", "main_menu"),
+                ],
+            )
+
+            await self.click("restore_subject:99")
+            restore_mock.assert_awaited_once_with(USER_ID, 99)
+            text, buttons = self.screen()
+            self.assertIn("Физика", text)
+            self.assertNotIn("open_archive", [cb for _t, cb in buttons])
+
+    async def test_tg_keeps_per_item_restore_buttons(self):
+        items = [copy.deepcopy(x) for x in LESSONS if x["tg_id"] == USER_ID]
+        query = SimpleNamespace(
+            data="open_schedule",
+            message=SimpleNamespace(message_id=10),
+            answer=AsyncMock(),
+            edit_message_text=AsyncMock(),
+        )
+        upd = SimpleNamespace(
+            callback_query=query,
+            effective_user=SimpleNamespace(id=USER_ID),
+            effective_chat=SimpleNamespace(id=USER_ID),
+        )
+        bot = SimpleNamespace(
+            request=object(),
+            get_me=AsyncMock(return_value=SimpleNamespace(username="tg_bot")),
+            send_message=AsyncMock(return_value=SimpleNamespace(message_id=11)),
+        )
+        ctx = SimpleNamespace(user_data={}, bot_data={"deep_link_domain": "t.me"}, bot=bot)
+        with patch.object(schedule_handlers, "get_schedule_items", new=AsyncMock(return_value=items)):
+            await schedule_handlers.open_schedule(upd, ctx)
+        kw = query.edit_message_text.await_args.kwargs
+        callbacks = [b.callback_data for row in kw["reply_markup"].inline_keyboard for b in row]
+        self.assertIn("restore_subject:99", callbacks)
+        self.assertNotIn("open_archive", callbacks)
