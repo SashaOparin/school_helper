@@ -160,19 +160,14 @@ class LlmErrorFeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent.kwargs["text"], victorina_handlers.LLM_ERROR_TEXT)
         self.assert_error_buttons(sent.kwargs["reply_markup"], "mode:ktrl:0")
 
-    async def test_control_answers_llm_error_removes_second_placeholder(self):
-        """Контрольная: ошибка на ответах убирает «Создаю ответы»."""
+    async def test_control_bad_json_offers_retry(self):
+        """Контрольная: модель вернула не JSON — ошибка с повтором режима."""
         update = callback_update("mode:ktrl:0")
         context = SimpleNamespace(
             user_data={"class_user": 7, "topic_title": "Тема 1"},
             bot=bot_with_message(),
         )
-        ask = AsyncMock(
-            side_effect=[
-                "Вопрос 1;Вопрос 2",
-                trening_handlers.llm.LLMError("сеть"),
-            ]
-        )
+        ask = AsyncMock(return_value="Вопрос 1;Вопрос 2")
         with (
             patch.object(
                 trening_handlers,
@@ -184,7 +179,7 @@ class LlmErrorFeedbackTests(unittest.IsolatedAsyncioTestCase):
             result = await trening_handlers.hp_kontrol(update, context)
 
         self.assertEqual(result, MAIN_MENU)
-        self.assertEqual(ask.await_count, 2)
+        self.assertEqual(ask.await_count, 1)
         context.bot.delete_message.assert_awaited_once_with(
             chat_id=10, message_id=99
         )

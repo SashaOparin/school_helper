@@ -104,8 +104,9 @@ def llm_counter():
 
 
 def chapter_body(message_text: str) -> str:
-    """Кусок главы без подписи «Часть N из M»."""
-    return message_text.split("\n\n", 1)[1]
+    """Кусок главы без подписи части и без маркера конца главы."""
+    body = message_text.split("\n\n", 1)[1]
+    return body.removesuffix("\n\n— Конец главы —")
 
 
 def photo_calls(context):
@@ -555,10 +556,11 @@ class FullChapterTextTests(unittest.IsolatedAsyncioTestCase):
             " ".join(" ".join(text.split()) for text in plain),
             " ".join(chapter.split()),
         )
-        self.assertEqual(
-            [message.split("\n", 1)[0] for message in messages],
-            ["Часть 1 из 3", "Часть 2 из 3", "Часть 3 из 3"],
-        )
+        for number, message in enumerate(messages, start=1):
+            self.assertTrue(message.startswith("«§ 2. Молекулы»"))
+            self.assertIn(f"часть {number} из 3", message.lower())
+        self.assertIn("начало главы", messages[0].lower())
+        self.assertIn("конец главы", messages[-1].lower())
 
         # Кнопки возврата — только под последней частью.
         self.assertIsNone(
@@ -632,9 +634,10 @@ class FullChapterTextTests(unittest.IsolatedAsyncioTestCase):
         ):
             await topic_menu.show_full_chapter(update, context)
 
-        self.assertEqual(
-            update.callback_query.edit_message_text.await_args.args[0], chapter
-        )
+        text = update.callback_query.edit_message_text.await_args.args[0]
+        self.assertIn(chapter, text)
+        self.assertIn("глава целиком", text)
+        self.assertNotIn("Часть 1 из 1", text)
         self.assertEqual(
             [button.callback_data for button in screen_buttons(update)],
             ["nav_back", "main_menu"],

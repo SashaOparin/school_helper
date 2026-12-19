@@ -1,5 +1,7 @@
 import logging
 import os
+from pathlib import Path
+
 from telegram import BotCommand, Update
 from telegram.ext import (
     ApplicationBuilder,
@@ -8,6 +10,7 @@ from telegram.ext import (
     filters,
     ConversationHandler,
     CallbackQueryHandler,
+    PicklePersistence,
 )
 
 # ===========================
@@ -25,8 +28,27 @@ from handlers.main_menu_handlers import (
     restart_callback,
 )
 
+from handlers.toc_menu import (
+    go_back as toc_go_back,
+    send_body as toc_send_body,
+    send_exercises as toc_send_exercises,
+    send_summary as toc_send_summary,
+    send_pdf as toc_send_pdf,
+    show_chapter as toc_show_chapter,
+    show_item as toc_show_item,
+    show_section as toc_show_section,
+    start_mode as toc_start_mode,
+    flip_page as toc_flip_page,
+    open_flat_callback as toc_open_flat,
+    with_book_fallback,
+    mark_item_done as toc_mark_done,
+    toggle_done_view as toc_toggle_done,
+    restore_item as toc_restore,
+)
+
 from handlers.topic_menu import (
     open_topics,
+    show_legacy_topics,
     pick_topic,
     flip_page,
     run_mode,
@@ -38,9 +60,29 @@ from handlers.topic_menu import (
     open_subject_study,
     ask_homework,
     show_full_chapter,
+    show_chapter_pdf,
 )
 
 from handlers.start_handler import start, edit_subject_description
+
+# Кнопки структуры в старых сообщениях после рестарта: учебник берём из узла.
+for _toc_name in (
+    "toc_send_body",
+    "toc_send_exercises",
+    "toc_send_summary",
+    "toc_send_pdf",
+    "toc_show_chapter",
+    "toc_show_item",
+    "toc_show_section",
+    "toc_start_mode",
+    "toc_go_back",
+    "toc_flip_page",
+    "toc_open_flat",
+    "toc_mark_done",
+    "toc_toggle_done",
+):
+    if _toc_name in globals():
+        globals()[_toc_name] = with_book_fallback(globals()[_toc_name])
 
 from handlers.onboarding import (
     show_onboarding,
@@ -112,6 +154,7 @@ from handlers.whisper import transcribe_voice
 from handlers.schedule import (
     start_schedule,
     handle_photo,
+    schedule_photo_fallback,
     schedule_added,
     open_schedule,
     request_schedule_deletion,
@@ -197,6 +240,22 @@ def _navigation_handlers() -> list[CallbackQueryHandler]:
         (r"^restore_subject:\d+$", restore_subject),
         (r"^restart_dialog$", restart_callback),
         (r"^full_chapter:\d+$", show_full_chapter),
+        (r"^chapterpdf:\d+$", show_chapter_pdf),
+        (r"^legacytopics:\d+$", show_legacy_topics),
+        (r"^tocch:\d+$", toc_show_chapter),
+        (r"^tocsec:\d+$", toc_show_section),
+        (r"^tocit:\d+$", toc_show_item),
+        (r"^tocb:\d+$", toc_send_body),
+        (r"^tocpdf:\d+$", toc_send_pdf),
+        (r"^toce:\d+$", toc_send_exercises),
+        (r"^tocs:\d+$", toc_send_summary),
+        (r"^tocback:\d+$", toc_go_back),
+        (r"^tocmode:(quiz|ktrl|ask):\d+$", toc_start_mode),
+        (r"^tocp:\d+$", toc_flip_page),
+        (r"^tocflat:\d+$", toc_open_flat),
+        (r"^tocdone:\d+$", toc_mark_done),
+        (r"^tocpd:[01]$", toc_toggle_done),
+        (r"^tocrestore:\d+$", toc_restore),
         (r"^start_schedule$", start_schedule),
         (r"^open_schedule$", open_schedule),
         (r"^subj_open$", open_subjects),
@@ -224,6 +283,9 @@ def build_conversation_handler() -> ConversationHandler:
             CommandHandler("start", start),
             CommandHandler("help", help_command),
             CommandHandler("menu", main_menu),
+            # Фото без активного сценария (например, сразу после перезапуска)
+            # входит в загрузку расписания — иначе бот молчит.
+            MessageHandler(filters.PHOTO, schedule_photo_fallback),
             *navigation,
         ],
         states={
@@ -254,6 +316,21 @@ def build_conversation_handler() -> ConversationHandler:
                 CallbackQueryHandler(pick_topic, pattern=r"^t:\d+$"),
                 CallbackQueryHandler(flip_page, pattern=r"^tp:\d+$"),
                 CallbackQueryHandler(run_mode, pattern=r"^mode:(quiz|ktrl|ask|sum):\d+$"),
+                CallbackQueryHandler(toc_show_chapter, pattern=r"^tocch:\d+$"),
+                CallbackQueryHandler(toc_show_section, pattern=r"^tocsec:\d+$"),
+                CallbackQueryHandler(toc_show_item, pattern=r"^tocit:\d+$"),
+                CallbackQueryHandler(toc_send_body, pattern=r"^tocb:\d+$"),
+                CallbackQueryHandler(toc_send_pdf, pattern=r"^tocpdf:\d+$"),
+                CallbackQueryHandler(toc_send_exercises, pattern=r"^toce:\d+$"),
+                CallbackQueryHandler(toc_send_summary, pattern=r"^tocs:\d+$"),
+                CallbackQueryHandler(toc_go_back, pattern=r"^tocback:\d+$"),
+                CallbackQueryHandler(toc_start_mode, pattern=r"^tocmode:(quiz|ktrl|ask):\d+$"),
+                CallbackQueryHandler(toc_flip_page, pattern=r"^tocp:\d+$"),
+                CallbackQueryHandler(toc_open_flat, pattern=r"^tocflat:\d+$"),
+                CallbackQueryHandler(toc_mark_done, pattern=r"^tocdone:\d+$"),
+                CallbackQueryHandler(toc_toggle_done, pattern=r"^tocpd:[01]$"),
+                CallbackQueryHandler(toc_restore, pattern=r"^tocrestore:\d+$"),
+                CallbackQueryHandler(show_legacy_topics, pattern=r"^legacytopics:\d+$"),
                 CallbackQueryHandler(settings, pattern=r"^settings(_menu)?$"),
                 # «Загрузить учебник» из карточки предмета без учебника.
                 CallbackQueryHandler(start_book_upload, pattern="book_start"),
@@ -487,9 +564,13 @@ def register_handlers(application) -> ConversationHandler:
 if __name__ == "__main__":
     # В окружении может висеть чужой TOKEN. Telegram берёт настройки из .env.
     load_dotenv(override=True)
+    # Состояние диалога и данные ученика переживают перезапуск: иначе после
+    # рестарта вопросы и фото падают в общий fallback («Я рядом…»).
+    state_path = Path(__file__).resolve().parent / "storage" / "bot_state.pickle"
     application = (
         ApplicationBuilder()
         .token(os.getenv("TOKEN"))
+        .persistence(PicklePersistence(str(state_path)))
         # PTB не читает HTTP(S)_PROXY из окружения: прокси задаётся явно.
         .proxy(os.getenv("BOT_PROXY") or None)
         .connect_timeout(30)

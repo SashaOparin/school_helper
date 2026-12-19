@@ -684,3 +684,103 @@ async def get_full_chapter(
         return FullChapter()
     text = extract_chapter_text(md_path, topic_title)
     return FullChapter(text, md_path.parent, md_path) if text else FullChapter()
+
+
+#: Обрезка входа отключена по решению владельца: глава уходит в модель
+#: целиком, а сжимает её сам пересказ (промпт держит 900 символов). Экономию
+#: даёт общий кэш: каждая глава оплачивается один раз на всех учеников.
+#: 0 — без обрезки.
+EXCERPT_CHARS = 0
+
+#: Строки, которые нельзя потерять при сжатии: определения, формулы, правила.
+_KEY_LINE_RE = re.compile(
+    r"(§\s*\d|\bназыва(?:ется|ются|ют)\b|\bопределени|\bформул|\bправил|\bзакон"
+    r"|=|\bобознача(?:ется|ют)\b|\bединиц)",
+    re.IGNORECASE,
+)
+
+
+def _smart_excerpt(text: str, limit: int) -> str:
+    """Начало главы плюс ключевые строки из остатка — в пределах ``limit``.
+
+    Середина главы не уходит целиком, но определения и формулы из неё
+    подтягиваются отдельным блоком: иначе пересказ терял бы смысл.
+    """
+    if limit <= 0 or len(text) <= limit:
+        return text
+    head_limit = int(limit * 0.65)
+    head = _truncate_by_paragraph(text, head_limit)
+    room = limit - len(head)
+    if room <= 80:
+        return head
+    kept: list[str] = []
+    for line in text[len(head):].splitlines():
+        line = line.strip()
+        if not line or len(line) < 12 or len(line) > 300:
+            continue
+        if not _KEY_LINE_RE.search(line):
+            continue
+        if len(line) + 1 > room:
+            continue
+        kept.append(line)
+        room -= len(line) + 1
+    if not kept:
+        return head
+    return f"{head}\n\nКлючевое из остальной главы:\n" + "\n".join(kept)
+
+
+def _truncate_by_paragraph(text: str, limit: int) -> str:
+    """Обрезать текст по границе абзаца (или строки), не разрывая слово."""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    window = text[:limit]
+    floor = int(limit * 0.6)
+    for separator in ("\n\n", "\n"):
+        position = window.rfind(separator)
+        if position >= floor:
+            return window[:position].rstrip()
+    position = window.rfind(" ")
+    return (window[:position] if position > 0 else window).rstrip()
+
+
+async def get_chapter_excerpt(
+    user_id: int,
+    topic_title: str,
+    textbook_id: int | None = None,
+    limit: int = EXCERPT_CHARS,
+) -> str:
+    """Текст главы из MD без обращения к модели, обрезанный до ``limit``.
+
+    Дешёвая замена :func:`get_topic_context` для режимов, которым нужен
+    материал главы: у той функции длинная глава сначала пересказывается
+    моделью по частям, и это отдельные платные вызовы.
+    """
+    topic_title = str(topic_title or "").strip()
+    if not topic_title:
+        return ""
+    try:
+        if textbook_id is None:
+            textbook_id = await _resolve_textbook_id(user_id, topic_title)
+        if textbook_id is None:
+            return ""
+        book = await textbook_crud.get_textbook(user_id, int(textbook_id))
+    except (aiosqlite.Error, TypeError, ValueError):
+        logger.warning("Не удалось получить учебник для фрагмента главы", exc_info=True)
+        return ""
+    if not isinstance(book, dict):
+        return ""
+    md_path = _md_path_from(book)
+    if md_path is None:
+        return ""
+    try:
+        text = extract_chapter_text(md_path, topic_title)
+    except OSError:
+        logger.warning("Не удалось прочитать MD для фрагмента главы", exc_info=True)
+        return ""
+    return _smart_excerpt(text, limit)
+
+
+async def resolve_textbook_id(user_id: int, topic_title: str) -> int | None:
+    """Единственный учебник ученика, где тема записана ровно так же."""
+    return await _resolve_textbook_id(user_id, topic_title)
+

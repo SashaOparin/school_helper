@@ -15,11 +15,14 @@ import pymupdf
 
 from db import programs_crud, textbook_crud
 from services import book_store, book_to_md, textbook_recognition
-from services.file_guard import MAX_PDF_BYTES, validate_pdf_bytes
+from services.file_guard import validate_pdf_bytes
 
 
 CATALOG_OWNER = 0
 PROGRAM_SOURCE = "default_textbook"
+#: Каталог живёт на сервере и не скачивается ботом через Telegram,
+#: поэтому лимит 20 МБ (лимит загрузки ученика) к нему не применяется.
+CATALOG_MAX_PDF_BYTES = 80 * 1024 * 1024
 
 _HEADING_START = re.compile(
     r"^(?:§\s*\d+(?:\.\d+)*|(?:глава|раздел)\s+(?:\d+|[IVXLCDM]+))"
@@ -80,8 +83,8 @@ def find_chapters_in_md(md_path: Path) -> list[str]:
 async def prepare_pdf(source: Path) -> Path:
     """Store the PDF, Markdown and figures together in the catalog."""
     with source.open("rb") as file:
-        data = file.read(MAX_PDF_BYTES + 1)
-    verdict = validate_pdf_bytes(data)
+        data = file.read(CATALOG_MAX_PDF_BYTES + 1)
+    verdict = validate_pdf_bytes(data, CATALOG_MAX_PDF_BYTES)
     if not verdict["ok"]:
         raise ValueError(f"PDF отклонён: {verdict['reason']}")
 
@@ -178,7 +181,7 @@ async def publish_book(grade: int, subject: str, book_id: int) -> None:
 
 
 async def give_default_books(user_id: int) -> None:
-    """Add the current class books for subjects without a personal PDF."""
+    """Add the published default books for subjects without a personal PDF."""
     if not Path(textbook_crud.DB_PATH).is_file():
         return
 
@@ -189,14 +192,13 @@ async def give_default_books(user_id: int) -> None:
         cursor = await db.execute(
             """
             SELECT b.id, i.subject, b.title, b.author, b.local_path
-            FROM users AS u
-            JOIN programs AS p ON p.grade = u.class
+            FROM programs AS p
             JOIN program_items AS i ON i.program_id = p.id
             JOIN textbooks AS b ON b.id = i.textbook_id
-            WHERE u.id_tg = ? AND p.source = ? AND p.status = 'active'
+            WHERE p.source = ? AND p.status = 'active'
               AND b.status = 'ready'
             """,
-            (user_id, PROGRAM_SOURCE),
+            (PROGRAM_SOURCE,),
         )
         defaults = await cursor.fetchall()
         if not defaults:

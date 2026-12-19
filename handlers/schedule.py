@@ -59,24 +59,25 @@ async def start_schedule(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return await _show_schedule_upload(query)
 
 
+def _upload_markup() -> InlineKeyboardMarkup:
+    """Клавиатура экрана загрузки расписания."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "Добавить урок вручную", callback_data="manual_add"
+                )
+            ],
+            [InlineKeyboardButton("Завершить", callback_data="schedule_added")],
+            [InlineKeyboardButton("В главное меню", callback_data="main_menu")],
+        ]
+    )
+
+
 async def _show_schedule_upload(
     query, text="Вы зашли в расписание дз. Отправляйте расписание по одному фото за раз."
 ):
-    keyboard = [
-        [
-            InlineKeyboardButton(
-                "Добавить урок вручную", callback_data="manual_add"
-            )
-        ],
-        [InlineKeyboardButton("Завершить", callback_data="schedule_added")],
-        [InlineKeyboardButton("В главное меню", callback_data="main_menu")],
-    ]
-    markup = InlineKeyboardMarkup(keyboard)
-    # keyboard = [
-    #     [InlineKeyboardButton("Отправить расписание", callback_data="temple_foto")],
-    # ]
-    # markup = InlineKeyboardMarkup(keyboard)
-
+    markup = _upload_markup()
     await safe_edit(
         query,
         text=text,
@@ -390,16 +391,29 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         added = await get_schedule_from_gpt(update.effective_user.id, image_data_url)
     except Exception as exc:  # noqa: BLE001 — распознавание может не справиться
         await message.reply_text(
-            "Не смог разобрать это фото. Пришлите другой снимок или нажмите «Завершить»."
+            "Не смог разобрать это фото. Пришлите другой снимок или нажмите «Завершить».",
+            reply_markup=_upload_markup(),
         )
         logger.warning("Расписание: фото не распознано: %s", type(exc).__name__)
         return TEMPLES
 
     await message.reply_text(
         f"Фото принято: +{added} уроков.\n"
-        "Пришлите следующий скрин или нажмите «Завершить»."
+        "Пришлите следующий скрин или нажмите «Завершить».",
+        reply_markup=_upload_markup(),
     )
     return TEMPLES
+
+
+async def schedule_photo_fallback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Фото вне сценария расписания обрабатываем как расписание.
+
+    Состояние диалога живёт в памяти и теряется при перезапуске бота: без
+    этого обработчика присланное после рестарта фото молча игнорируется,
+    и пользователь видит «зависший» экран.
+    """
+    logger.info("Расписание: фото вне сценария, обрабатываю как расписание")
+    return await handle_photo(update, context)
 
 
 DAY_ALIASES = {
@@ -833,6 +847,11 @@ async def open_schedule(
     )
     archived_items = [item for item in schedule_lst if _is_archived(item)]
     keyboard = [
+        [
+            InlineKeyboardButton(
+                "📅 Загрузить ещё фото", callback_data="start_schedule"
+            )
+        ],
         [
             InlineKeyboardButton(
                 "Добавить урок вручную", callback_data="manual_add"

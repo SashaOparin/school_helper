@@ -288,7 +288,11 @@ def parse_schedule_response(raw: str) -> tuple[list[dict], int]:
                 ),
                 "start_time": start_time,
                 "end_time": end_time,
-                "number_subject": _clean_number(item.get("number_subject")),
+                # Урок без времени не стоит в сетке: номер, если модель его
+                # придумала, не принимаем (иначе «Музыка» получает № 9).
+                "number_subject": 0 if not start_time else _clean_number(
+                    item.get("number_subject")
+                ),
                 "room": _clean_room(item.get("room")),
             }
         )

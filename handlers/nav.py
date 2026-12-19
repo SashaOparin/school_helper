@@ -31,8 +31,9 @@ SUBJECTS = "subjects"
 TOPICS = "topics"
 TOPIC = "topic"
 MODE = "mode"
+TOC = "toc"
 
-_LEVELS = {MENU: 0, SUBJECTS: 1, TOPICS: 2, TOPIC: 3, MODE: 4}
+_LEVELS = {MENU: 0, SUBJECTS: 1, TOPICS: 2, TOC: 2, TOPIC: 3, MODE: 4}
 
 
 def _user_data(context: ContextTypes.DEFAULT_TYPE) -> dict | None:
@@ -285,6 +286,11 @@ async def go_back(update: Update, context: ContextTypes.DEFAULT_TYPE):
         render, args = _render_topic, (entry,)
     elif entry.get("screen") == TOPICS:
         render, args = _render_topics, (entry,)
+    elif entry.get("screen") == TOC:
+        # Оглавление книги рисуем тем же модулем, что и при первом открытии.
+        from handlers.toc_menu import render_flat_screen
+
+        render, args = render_flat_screen, (entry,)
     elif entry.get("screen") == SUBJECTS:
         render, args = _render_subjects, (entry,)
     else:

@@ -184,7 +184,7 @@ def _ocr_page(page, timeout_sec: float = OCR_TIMEOUT_SEC) -> str:
 
         environment = os.environ.copy()
         environment["TESSDATA_PREFIX"] = (
-            os.environ.get("TESSDATA_PREFIX") or "C:/Users/USER/tessdata"
+            os.environ.get("TESSDATA_PREFIX") or "C:/Users/Lenovo/tessdata"
         )
         executable = shutil.which("tesseract") or (
             r"C:\Program Files\Tesseract-OCR\tesseract.exe"
@@ -259,8 +259,8 @@ def _convert_sync(
     truncated = False
 
     with pymupdf.open(pdf_path) as document:
-        if len(document) > 400:
-            raise ValueError("PDF содержит больше 400 страниц.")
+        if len(document) > 520:
+            raise ValueError("PDF содержит больше 520 страниц.")
         for page_number, page in enumerate(document, start=1):
             if time.monotonic() >= deadline:
                 # Бюджет исчерпан: страницу не рендерим и в OCR не отправляем,

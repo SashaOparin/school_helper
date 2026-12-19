@@ -122,15 +122,21 @@ def _has_embedded_names(document) -> bool:
     return kind != "null"
 
 
-def validate_pdf_bytes(data: bytes) -> dict:
+def _too_big_reason(max_bytes: int) -> str:
+    if max_bytes == MAX_PDF_BYTES:
+        return REASON_TOO_BIG
+    return f"файл больше {max_bytes // (1024 * 1024)} МБ"
+
+
+def validate_pdf_bytes(data: bytes, max_bytes: int = MAX_PDF_BYTES) -> dict:
     """Проверить PDF-байты и вернуть вердикт без имён файлов и содержимого."""
     if not isinstance(data, (bytes, bytearray, memoryview)):
         return _verdict(False, REASON_EMPTY)
     data = bytes(data)
     if not data:
         return _verdict(False, REASON_EMPTY)
-    if len(data) > MAX_PDF_BYTES:
-        return _verdict(False, REASON_TOO_BIG)
+    if len(data) > max_bytes:
+        return _verdict(False, _too_big_reason(max_bytes))
     if not data.startswith(b"%PDF-"):
         return _verdict(False, REASON_NOT_PDF)
 

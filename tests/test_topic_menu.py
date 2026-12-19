@@ -448,7 +448,7 @@ class TopicSummaryTests(TopicMenuTestCase):
             result = await topic_menu.run_mode(update, context)
 
         self.assertEqual(result, topic_menu.MAIN_MENU)
-        get_context.assert_awaited_once_with(10, "Тема 1")
+        get_context.assert_awaited_once_with(10, "Тема 1", textbook_id=1)
         ask.assert_awaited_once()
         self.assertEqual(ask.await_args.kwargs["user"], chapter)
         system = ask.await_args.kwargs["system"]
@@ -463,6 +463,33 @@ class TopicSummaryTests(TopicMenuTestCase):
             ["nav_back", "main_menu"],
         )
         context.bot.send_message.assert_not_awaited()
+
+    async def test_second_summary_is_served_from_cache_without_model(self):
+        """Повторный пересказ той же главы не зовёт модель: она уже оплачена."""
+        update, context, _ = await self.open_topic()
+        chapter = "Молекулы непрерывно движутся и взаимодействуют."
+        stored = {}
+
+        async def fake_get(book_id, title):
+            return stored.get((book_id, title))
+
+        async def fake_put(book_id, title, text):
+            stored[(book_id, title)] = text
+
+        ask = AsyncMock(return_value="1. Вещество состоит из молекул.")
+        get_context = AsyncMock(return_value=chapter)
+        with (
+            patch.object(topic_menu, "get_topic_context", new=get_context),
+            patch.object(topic_menu.summary_cache, "get_summary", new=fake_get),
+            patch.object(topic_menu.summary_cache, "put_summary", new=fake_put),
+            patch.object(topic_menu.llm, "ask", new=ask),
+        ):
+            update.callback_query.data = "mode:sum:0"
+            await topic_menu.run_mode(update, context)
+            await topic_menu.run_mode(update, context)
+
+        ask.assert_awaited_once()
+        self.assertEqual(len(stored), 1)
 
     async def test_summary_without_chapter_text_explains_and_skips_model(self):
         update, context, _ = await self.open_topic()

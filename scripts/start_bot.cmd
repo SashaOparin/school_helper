@@ -3,7 +3,7 @@ REM Запуск бота с автовыбором маршрута до api.te
 REM Teleport/провайдер периодически режут прямой доступ — тогда идём через SOCKS-прокси.
 
 setlocal
-cd /d C:\Users\USER\school_helper
+cd /d C:\Users\Lenovo\school_helper
 set TOKEN_FILE=.env
 for /f "tokens=2 delims==" %%a in ('findstr /b "TOKEN=" %TOKEN_FILE%') do set BOT_TOKEN=%%a
 

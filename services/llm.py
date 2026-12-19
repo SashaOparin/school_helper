@@ -231,24 +231,34 @@ async def ask_image(
         raise LLMError("Пустая ссылка на изображение.")
 
     client = get_client()
+    request = {
+        "model": MODEL_VISION,
+        "messages": [
+            {"role": "system", "content": system},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": text},
+                    *(
+                        {"type": "image_url", "image_url": {"url": image}}
+                        for image in (image_data_url, *extra_images)
+                    ),
+                ],
+            },
+        ],
+        **_token_limit_kwargs(_effective_max_tokens(max_tokens)),
+    }
+    if LLM_PROVIDER == "kimi":
+        # Разбор оглавления не требует рассуждений: reasoning стоит токенов.
+        request["reasoning_effort"] = "low"
     try:
-        response = await client.chat.completions.create(
-            model=MODEL_VISION,
-            messages=[
-                {"role": "system", "content": system},
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": text},
-                        *(
-                            {"type": "image_url", "image_url": {"url": image}}
-                            for image in (image_data_url, *extra_images)
-                        ),
-                    ],
-                },
-            ],
-            **_token_limit_kwargs(_effective_max_tokens(max_tokens)),
-        )
+        try:
+            response = await client.chat.completions.create(**request)
+        except Exception as exc:  # noqa: BLE001 — провайдер мог не знать параметр
+            if "reasoning_effort" not in str(exc):
+                raise
+            request.pop("reasoning_effort", None)
+            response = await client.chat.completions.create(**request)
     except Exception as exc:  # noqa: BLE001 — сеть, API, таймаут, лимиты
         raise _api_error(exc) from None
 

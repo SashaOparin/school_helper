@@ -18,7 +18,22 @@ from db.users_crud import get_first_name
 from handlers.nav import MENU, MODE, NAV_KEY, go_back, mode_exit_buttons, push
 from handlers.ui import safe_answer, safe_edit
 from services import llm
-from services.topic_context import get_topic_context
+from services.topic_context import get_chapter_excerpt
+from services.topic_context import get_topic_context as _cached_topic_context
+
+
+QUIZ_CONTEXT_CHARS = 6000
+
+
+async def get_topic_context(user_id: int, topic_title: str) -> str:
+    """Материал главы: дешёвый фрагмент из MD, кэш — только резерв.
+
+    Викторине нужны факты, а не вся глава: 6 тыс. символов хватает, и это
+    втрое дешевле полного текста. Прежняя функция для глав длиннее 20 тыс.
+    ещё и звала модель сделать конспект по частям.
+    """
+    excerpt = await get_chapter_excerpt(user_id, topic_title, limit=QUIZ_CONTEXT_CHARS)
+    return excerpt or await _cached_topic_context(user_id, topic_title)
 
 logger = logging.getLogger(__name__)
 
@@ -221,7 +236,7 @@ async def victor_asver(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         )
                     ),
                     user=tema,
-                    max_tokens=3000,
+                    max_tokens=1200,
                 ),
                 deadline,
             )
@@ -377,6 +392,18 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"Твоя оценка: {grade}"
             )
 
+        wrong_answers = context.user_data['wrong_answers']
+        if wrong_answers:
+            result_text += "\n\nВаши неправильные ответы:"
+            for wrong in wrong_answers:
+                result_text += (
+                    f"\n\nВопрос: {wrong['question']}\n"
+                    f"Ваш ответ: {wrong['user_answer']} ❌\n"
+                    f"Правильный ответ: {wrong['correct_answer']}"
+                )
+        if len(result_text) > 4000:
+            result_text = result_text[:3990].rstrip() + "…"
+
         await safe_edit(
             query,
             text=result_text,
@@ -391,20 +418,6 @@ async def get_ansver(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 ]
             ),
         )
-
-        wrong_answers = context.user_data['wrong_answers']
-        if wrong_answers:
-            text = "Ваши неправильные ответы:\n"
-            for wrong in wrong_answers:
-                text += (
-                    f"\nВопрос: {wrong['question']}\n"
-                    f"Ваш ответ: {wrong['user_answer']} ❌\n"
-                    f"Правильный ответ: {wrong['correct_answer']}\n"
-                )
-            await context.bot.send_message(
-                chat_id=update.effective_chat.id,
-                text=text,
-            )
 
         # Итог остаётся на экране: дальше «Ещё раз» или «Назад» в тему.
         return GET_VICTOR_ANSWER

@@ -1,6 +1,8 @@
 import asyncio
+import json
 import logging
 
+import aiosqlite
 from telegram import InlineKeyboardMarkup
 
 from handlers.victorina_handlers import (
@@ -20,9 +22,19 @@ from telegram.ext import (
 
 from config.states import KONTROL, GET_KONTROL_ANSWER, MAIN_MENU
 from handlers.nav import MENU, go_back, mode_exit_buttons, push
-from handlers.ui import safe_answer, safe_edit
-from services import llm
-from services.topic_context import get_topic_context
+from handlers.ui import escape_keeping_spoilers, safe_answer, safe_edit
+from services import llm, task_cache
+from services.topic_context import get_chapter_excerpt, resolve_textbook_id
+from services.topic_context import get_topic_context as _cached_topic_context
+
+
+CONTROL_CONTEXT_CHARS = 6000
+
+
+async def get_topic_context(user_id: int, topic_title: str) -> str:
+    """Материал главы для контрольной: фрагмент MD, кэш — только резерв."""
+    excerpt = await get_chapter_excerpt(user_id, topic_title, limit=CONTROL_CONTEXT_CHARS)
+    return excerpt or await _cached_topic_context(user_id, topic_title)
 
 logger = logging.getLogger(__name__)
 
@@ -52,14 +64,92 @@ async def start_kontrol(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return KONTROL
 
 
+CONTROL_MAX_TOKENS = 2600
+CONTROL_SYSTEM = (
+    "Ты ассистент школьника {class_user} класса. Составь вопросы контрольной по теме "
+    "и краткие ответы на них. Вопросов около 20, но чем меньше — тем лучше, лишь бы "
+    "ученик мог получить пятёрку; не склеивай два вопроса в один. Ответ — коротко и "
+    "понятно. Верни СТРОГО JSON без пояснений и без markdown:\n"
+    '{{"items":[{{"q":"вопрос","a":"ответ"}}]}}'
+)
+
+
+def _parse_control_items(text: str) -> list[dict]:
+    """Разобрать JSON модели в список вопросов и ответов; [] — формат не тот."""
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return []
+    try:
+        payload = json.loads(raw[start : end + 1])
+    except ValueError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    raw_items = payload.get("items")
+    if not isinstance(raw_items, list):
+        return []
+    items: list[dict] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        question = str(entry.get("q") or entry.get("question") or "").strip()
+        answer = str(entry.get("a") or entry.get("answer") or "").strip()
+        if question:
+            items.append({"q": question, "a": answer})
+    return items
+
+
+async def _send_control(update: Update, context: ContextTypes.DEFAULT_TYPE, items: list[dict]) -> None:
+    """Показать вопросы и ответы под спойлерами одним форматом для кэша и модели."""
+    chat_id = update.effective_chat.id
+    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
+    questions = "Вот вопросы для контрольной:\n" + "\n".join(
+        f"{number}. {item['q']}" for number, item in enumerate(items, 1)
+    )
+    questions += "\n\nНиже ответы по которым ты можешь себя проверить."
+    await context.bot.send_message(chat_id=chat_id, text=questions)
+
+    if not any(item.get("a") for item in items):
+        return
+    answers = "Ответы по которым ты можешь себя проверить:\n" + "\n".join(
+        f"{number}.<tg-spoiler>{item['a']}</tg-spoiler>"
+        for number, item in enumerate(items, 1)
+        if item.get("a")
+    )
+    await context.bot.send_message(
+        chat_id=chat_id,
+        text=escape_keeping_spoilers(answers),
+        reply_markup=markup,
+        parse_mode="HTML",
+    )
+
+
 async def hp_kontrol(update: Update, context: ContextTypes.DEFAULT_TYPE):
     m_text = context.user_data.get("topic_title") or (
         update.effective_message.text if update.effective_message else ""
     )
-    # Бюджет первого экрана: контекст учебника и вопросы вместе.
-    deadline = llm_deadline(LLM_TIMEOUT_SECONDS)
-    topic_predmet_kontrol = m_text
     user_id = getattr(getattr(update, "effective_user", None), "id", 0)
+    # Один бюджет на экран: контекст учебника и генерация вместе.
+    deadline = llm_deadline(LLM_TIMEOUT_SECONDS)
+    book_id = (
+        await resolve_textbook_id(user_id, m_text) if user_id and m_text else None
+    )
+
+    items = None
+    if book_id:
+        try:
+            items = await task_cache.get_task("control", book_id, m_text)
+        except aiosqlite.Error:
+            logger.warning("Кэш контрольных недоступен", exc_info=True)
+    if items:
+        # Первый ученик уже оплатил генерацию — остальным готовый набор.
+        await _send_control(update, context, items)
+        return GET_KONTROL_ANSWER
+
     topic_text = (
         await bounded_context(
             get_topic_context(user_id, m_text), label="Контрольная", deadline=deadline
@@ -75,21 +165,18 @@ async def hp_kontrol(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if topic_text
         else ""
     )
-    # Здесь уже делаешь запрос в гпт.
     questions_message = await context.bot.send_message(
         chat_id=update.effective_chat.id, text="Создаю вопросы для контрольной"
     )
     try:
         answer_text = await wait_for_llm(
             llm.ask(
-                system=(
-                    f"Ты ассистент школьника {context.user_data['class_user']} класса. "
-                    "Cоставь достаточное количество вопросов ((старайся что бы их было как можно меньше,желательно около 20) НЕ ВТЫКАЙ 2 ВОПРОСА В 1),что бы если он знал ответы на них с высокой долей вероятности получил 5 за контрольную."
-                    "В ответе дай список вопросов в формате:вопрос1;вопрос2.НЕ ВКОЕМ СЛУЧАЕ НЕ ПИШИ ПУСТЫХ ПУНКТОВ. Пиши только вопросы, ничего кроме них не пиши.В ОТВЕТЕ НЕ БОЛЬШЕ ЧЕМ 1024 СИМВОЛОВ ПИШИ."
-                    + source_block
-                ),
-                user=f"{topic_predmet_kontrol} вот тема и предмет по которому будет контрольная ученика.",
-                max_tokens=3000,
+                system=CONTROL_SYSTEM.format(
+                    class_user=context.user_data.get("class_user", "")
+                )
+                + source_block,
+                user=f"{m_text} — тема и предмет контрольной ученика.",
+                max_tokens=CONTROL_MAX_TOKENS,
             ),
             deadline,
         )
@@ -104,69 +191,25 @@ async def hp_kontrol(update: Update, context: ContextTypes.DEFAULT_TYPE):
             message_id=questions_message.id,
         )
         return _error_state(update)
-    question_of_kontrol = answer_text.split(";")
-    
-  
-    
-    print(question_of_kontrol, "вот вопросы для контрольной")
-    text = "Вот вопросы для контрольной:\n"
-    for i , question in enumerate (question_of_kontrol):
-        text += f"{i+1}. {question}\n"
 
-    text += "\nНиже ответы по которым ты можешь себя проверить."
-# <tg-spoiler>Скрытый</tg-spoiler>
-    await context.bot.send_message(
-        chat_id=update.effective_chat.id,
-        text=text,
-        # reply_markup=markup,
-    )
-    #-----------------
-    # У второго экрана свой бюджет: вопросы уже показаны, ученик ждёт ответы.
-    answers_deadline = llm_deadline(LLM_TIMEOUT_SECONDS)
-    answers_message = await context.bot.send_message(
-        chat_id=update.effective_chat.id, text="Создаю ответы"
-    )
-    try:
-        answer_text = await wait_for_llm(
-            llm.ask(
-                system=(
-                    f"Ты ассистент школьника {context.user_data['class_user']} класса. "
-                    "Пиши только ответы(СТАРАЙСЯ ЧТОБЫ БЫЛО ПОНЯТНО, НО КРАТКО), ничего кроме них не пиши.Ответы пиши в формате 1. ####, новая строка 2. #### и так далее."
-                    "В ОТВЕТЕ НЕ БОЛЬШЕ ЧЕМ 1024 СИМВОЛОВ ПИШИ.Пиши грамотно, без любых ошибок."
-                    "Ответы должны быть оформлены в скрытом формате, например: 1.<tg-spoiler>текст ответа</tg-spoiler>."
-                    + source_block
-                ),
-                user=f"Дай ответы на эти вопросы: {answer_text}",
-                max_tokens=3200,
-            ),
-            answers_deadline,
-        )
-    except (asyncio.TimeoutError, llm.LLMError) as exc:
-        # В лог — только тип: текст запроса и ключ не раскрываем.
-        logger.warning("Контрольная (ответы): %s", type(exc).__name__)
+    items = _parse_control_items(answer_text)
+    if not items:
+        logger.warning("Контрольная: модель вернула не JSON")
         await report_llm_error(
             update,
             context,
             mode="ktrl",
             chat_id=update.effective_chat.id,
-            message_id=answers_message.id,
+            message_id=questions_message.id,
         )
         return _error_state(update)
-    question_of_kontrol = answer_text.split(";")
-    markup = InlineKeyboardMarkup([mode_exit_buttons(context)])
-    
-    print(question_of_kontrol)
-    text = "Ответы по которым ты можешь себя проверить:\n"
-    for i , question in enumerate (question_of_kontrol):
 
-        text += question
-
-    await context.bot.send_message(
-        chat_id=update.effective_chat.id,
-        text=text,
-        reply_markup=markup,
-        parse_mode="HTML",
-    )   
+    await _send_control(update, context, items)
+    if book_id:
+        try:
+            await task_cache.put_task("control", book_id, m_text, items)
+        except aiosqlite.Error:
+            logger.warning("Не удалось сохранить контрольную в кэш", exc_info=True)
     return GET_KONTROL_ANSWER
 
 

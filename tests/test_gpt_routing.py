@@ -218,23 +218,29 @@ class ModeContentTests(unittest.IsolatedAsyncioTestCase):
             user_data={"topic_title": "Тема 1", "class_user": 7},
             bot=SimpleNamespace(send_message=AsyncMock()),
         )
-        answers = ["Вопрос 1;Вопрос 2", "1.<tg-spoiler>Ответ</tg-spoiler>"]
+        # Один вызов модели: вопросы и ответы приходят одним JSON.
+        payload = (
+            '{"items":[{"q":"Вопрос 1","a":"Ответ 1"},'
+            '{"q":"Вопрос 2","a":"Ответ 2"}]}'
+        )
+        ask = AsyncMock(return_value=payload)
         with (
             patch.object(
                 trening_handlers, "get_topic_context", new=AsyncMock(return_value="")
             ),
-            patch.object(
-                trening_handlers.llm, "ask", new=AsyncMock(side_effect=answers)
-            ),
+            patch.object(trening_handlers.llm, "ask", new=ask),
         ):
             result = await trening_handlers.hp_kontrol(
                 self.callback_update(), context
             )
 
         self.assertEqual(result, GET_KONTROL_ANSWER)
+        ask.assert_awaited_once()
         texts = [call.kwargs["text"] for call in context.bot.send_message.await_args_list]
         self.assertIn("Вот вопросы для контрольной", texts[1])
-        self.assertTrue(texts[3].startswith("Ответы по которым"))
+        self.assertIn("Вопрос 1", texts[1])
+        self.assertTrue(texts[2].startswith("Ответы по которым"))
+        self.assertIn("tg-spoiler", texts[2])
 
     async def test_mode_restores_class_from_db_after_restart(self):
         update = self.callback_update()

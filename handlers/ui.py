@@ -22,13 +22,38 @@ Telegram отвечает на ``answer()`` ошибкой BadRequest, а ``edit
 
 from __future__ import annotations
 
+import html
 import logging
+import re
 
 from telegram.error import BadRequest, NetworkError, TelegramError
 
 logger = logging.getLogger(__name__)
 
 NOT_MODIFIED = "not modified"
+
+# Модель оборачивает ответы в <tg-spoiler>...</tg-spoiler>, внутрь попадает
+# математика вида «k<0» — Telegram принимает её за начало тега.
+_SPOILER_TAG = re.compile(r"</?tg-spoiler>")
+
+
+def escape_keeping_spoilers(text: str) -> str:
+    """Экранировать HTML в тексте модели, сохранив только ``tg-spoiler``.
+
+    Ответ приходит в разметке вида ``1.<tg-spoiler>ответ</tg-spoiler>``, но с
+    символами ``<`` и ``>`` внутри, например «k<0». Без экранирования
+    ``parse_mode="HTML"`` даёт ``BadRequest: unsupported start tag``. Теги
+    спойлера снимаются до экранирования и возвращаются как есть.
+    """
+    parts = _SPOILER_TAG.split(text)
+    tags = _SPOILER_TAG.findall(text)
+    chunks: list[str] = []
+    for index, part in enumerate(parts):
+        chunks.append(html.escape(part, quote=False))
+        if index < len(tags):
+            chunks.append(tags[index])
+    return "".join(chunks)
+
 
 
 def _is_not_modified(error: BadRequest) -> bool:
@@ -105,7 +130,7 @@ async def _send_new(query, *args, **kwargs):
 
 
 async def clear_screen_photos(context) -> None:
-    """Удалить фотографии текущей главы и очистить их идентификаторы."""
+    """Удалить фотографии и части главы, очистив их идентификаторы."""
     data = getattr(context, "user_data", None)
     if not isinstance(data, dict):
         return
@@ -115,3 +140,12 @@ async def clear_screen_photos(context) -> None:
             await context.bot.delete_message(chat_id, message_id)
         except Exception as error:  # noqa: BLE001 — удаление косметическое
             logger.debug("Фотография главы не удалена: %s", error)
+    # Части полной главы: иначе «Назад» оставляет их висеть в чате.
+    part_chat_id = data.pop("chapter_parts_chat_id", None)
+    part_ids = data.pop("chapter_part_ids", [])
+    if part_chat_id is not None:
+        for message_id in part_ids:
+            try:
+                await context.bot.delete_message(part_chat_id, message_id)
+            except Exception as error:  # noqa: BLE001
+                logger.debug("Часть главы не удалена: %s", error)

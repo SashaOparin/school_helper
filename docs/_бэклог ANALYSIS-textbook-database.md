@@ -1,6 +1,6 @@
 # Бэклог правок `ANALYSIS-textbook-database.md`
 
-Актуальный артефакт: `C:\Users\USER\school_helper\docs\ANALYSIS-textbook-database.md`, 540 строк.
+Актуальный артефакт: `C:\Users\Lenovo\school_helper\docs\ANALYSIS-textbook-database.md`, 540 строк.
 
 ## В работе
 

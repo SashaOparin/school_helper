@@ -466,7 +466,7 @@ class QuizPromptTests(unittest.IsolatedAsyncioTestCase):
             "скажи, что в учебнике этого не найдено",
             system,
         )
-        self.assertGreaterEqual(ask.await_args.kwargs["max_tokens"], 3000)
+        self.assertGreaterEqual(ask.await_args.kwargs["max_tokens"], 1200)
         get_context.assert_awaited_once_with(42, "§ 11. Строение вещества")
 
     async def test_quiz_prompt_is_unchanged_without_textbook_context(self):
@@ -482,12 +482,12 @@ class QuizPromptTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(ask.await_args.kwargs["system"], expected)
         self.assertNotIn("Материал из учебника", ask.await_args.kwargs["user"])
-        self.assertEqual(ask.await_args.kwargs["max_tokens"], 3000)
+        self.assertEqual(ask.await_args.kwargs["max_tokens"], 1200)
 
 
 class ControlPromptTests(unittest.IsolatedAsyncioTestCase):
-    async def test_both_control_prompts_contain_context_and_keep_limits(self):
-        """Вопросы и ответы контрольной опираются на один фрагмент учебника."""
+    async def test_control_prompt_contains_context_and_keeps_limit(self):
+        """Контрольная: один запрос, фрагмент учебника внутри, лимит 2600."""
         fragment = "Строение вещества. Молекулы и атомы."
         update = SimpleNamespace(
             effective_user=SimpleNamespace(id=42),
@@ -499,7 +499,7 @@ class ControlPromptTests(unittest.IsolatedAsyncioTestCase):
             bot=SimpleNamespace(send_message=AsyncMock()),
         )
         ask = AsyncMock(
-            side_effect=["Вопрос 1;Вопрос 2", "1.<tg-spoiler>Ответ</tg-spoiler>"]
+            return_value='{"items":[{"q":"Вопрос 1","a":"Ответ"}]}'
         )
         get_context = AsyncMock(return_value=fragment)
         with (
@@ -509,14 +509,11 @@ class ControlPromptTests(unittest.IsolatedAsyncioTestCase):
             result = await control.hp_kontrol(update, context)
 
         self.assertEqual(result, GET_KONTROL_ANSWER)
-        self.assertEqual(ask.await_count, 2)
-        for call in ask.await_args_list:
-            self.assertIn("Материал из учебника (фрагмент):\n" + fragment, call.kwargs["system"])
-            self.assertIn("Опирайся только на этот фрагмент", call.kwargs["system"])
-        self.assertEqual(
-            [call.kwargs["max_tokens"] for call in ask.await_args_list],
-            [3000, 3200],
-        )
+        self.assertEqual(ask.await_count, 1)
+        system = ask.await_args.kwargs["system"]
+        self.assertIn("Материал из учебника (фрагмент):\n" + fragment, system)
+        self.assertIn("Опирайся только на этот фрагмент", system)
+        self.assertEqual(ask.await_args.kwargs["max_tokens"], 2600)
         get_context.assert_awaited_once_with(42, "§ 11. Строение вещества")
 
 

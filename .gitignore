@@ -15,6 +15,9 @@ docs/BACKLOG-USER-RAW.md
 test.ipynb
 test.py
 env
+venv/
+.venv/
+*.py.bak*
 .DS_Store
 
 # Local database files, SQLite sidecars, and backups
