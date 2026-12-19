@@ -328,3 +328,111 @@ class DefaultPartsAndTreeContextTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScheduleRecognitionRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_llm_error_is_retried_and_later_answer_saved(self):
+        import base64 as b64
+        import io as _io
+        from PIL import Image
+        from services import gpt_schedule
+        from handlers import schedule as schedule_mod
+
+        good_json = (
+            '{"shift": 1, "schedule_items": [{"day": "понедельник", "subject": "Математика", '
+            '"start_time": "08:00", "end_time": "08:45", "number_subject": 1, "room": "12"}]}'
+        )
+        ask = AsyncMock(
+            side_effect=[
+                gpt_schedule.llm.LLMError("Ошибка обращения к Kimi API: RateLimitError (HTTP 429)"),
+                gpt_schedule.llm.LLMError("Ошибка обращения к Kimi API: APITimeoutError"),
+                good_json,
+            ]
+        )
+        add = AsyncMock(return_value=1)
+        with (
+            patch.object(gpt_schedule.llm, "ask_image", new=ask),
+            patch.object(gpt_schedule, "add_schedule_items", new=add),
+            patch.object(gpt_schedule, "set_user_shift", new=AsyncMock()),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            added = await gpt_schedule.get_schedule_from_gpt(42, "data:image/jpeg;base64,AA")
+        self.assertEqual(added, 1)
+        self.assertEqual(ask.await_count, 3)
+        self.assertEqual(ask.await_args_list[2].args[1], gpt_schedule.USER_PROMPT)
+        add.assert_awaited_once()
+
+    async def test_llm_failures_exhausted_raise_without_db_write(self):
+        from services import gpt_schedule
+
+        ask = AsyncMock(side_effect=gpt_schedule.llm.LLMError("HTTP 429"))
+        add = AsyncMock()
+        with (
+            patch.object(gpt_schedule.llm, "ask_image", new=ask),
+            patch.object(gpt_schedule, "add_schedule_items", new=add),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            with self.assertRaises(gpt_schedule.llm.LLMError):
+                await gpt_schedule.get_schedule_from_gpt(42, "data:image/jpeg;base64,AA")
+        self.assertEqual(ask.await_count, gpt_schedule.MAX_LLM_FAILURES)
+        add.assert_not_awaited()
+
+    async def test_schedule_photo_normalized_to_compact_jpeg(self):
+        import base64 as b64
+        import io as _io
+        from PIL import Image
+        from handlers.schedule import _encode_schedule_photo
+
+        img = Image.new("RGBA", (3200, 2400), (200, 30, 30, 255))
+        buf = _io.BytesIO()
+        img.save(buf, format="PNG")
+        raw = buf.getvalue()
+        data_url = _encode_schedule_photo(raw)
+        self.assertTrue(data_url.startswith("data:image/jpeg;base64,"))
+        out = Image.open(_io.BytesIO(b64.b64decode(data_url.split(",", 1)[1])))
+        self.assertEqual(out.format, "JPEG")
+        self.assertEqual(out.mode, "RGB")
+        self.assertLessEqual(max(out.size), 2000)
+
+        bad = b"not an image at all"
+        fallback = _encode_schedule_photo(bad)
+        self.assertEqual(b64.b64decode(fallback.split(",", 1)[1]), bad)
+
+
+class MaxCallbackAndDeleteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_callback_answer_and_forbidden_delete_do_not_raise(self):
+        from telegram.error import BadRequest
+
+        max_bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(model_dump=lambda: BOT)),
+            set_my_commands=AsyncMock(),
+            send_callback=AsyncMock(return_value=SimpleNamespace(success=True)),
+            delete_message=AsyncMock(
+                side_effect=MaxApiError(code=403, raw={"code": "access.denied", "message": "denied"})
+            ),
+        )
+        transport = MaxTransport(max_bot)
+        app = build_application(transport)
+        await app.initialize()
+        self.addAsyncCleanup(app.shutdown)
+        await post_init(app)
+
+        sent_msg = max_message("mid.cb.1", "Меню")
+        event = max_event(
+            "message_callback",
+            callback={"user": USER, "callback_id": "cb-real", "payload": "topic_start"},
+            message={
+                "body": sent_msg.message.body.model_dump(),
+                "sender": BOT,
+                "recipient": {"chat_type": "dialog", "chat_id": 2601},
+                "timestamp": TIMESTAMP,
+            },
+        )
+        update = next(transport.updates(event, app.bot))
+        answered = await update.callback_query.answer()
+        self.assertTrue(answered)
+        self.assertEqual(max_bot.send_callback.await_args.kwargs["notification"], "…")
+
+        transport._messages[777] = "mid.cb.1"
+        deleted = await app.bot.delete_message(-USER["user_id"], 777)
+        self.assertFalse(deleted)

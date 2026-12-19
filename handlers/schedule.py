@@ -1,8 +1,10 @@
 import asyncio
 import base64
 import html
+import io
 import logging
 import re
+from PIL import Image, ImageOps
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
@@ -378,13 +380,36 @@ async def manual_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # async def temple_drop_foto(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
+def _encode_schedule_photo(image_bytes: bytes) -> str:
+    """Привести фото к JPEG без EXIF-поворота и с разумным размером для vision API."""
+    data = bytes(image_bytes)
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image = ImageOps.exif_transpose(image)
+            if image.mode != "RGB":
+                image = image.convert("RGB")
+            image.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
+            buffer = io.BytesIO()
+            image.save(buffer, format="JPEG", quality=88, optimize=True)
+            payload = buffer.getvalue()
+        if payload:
+            return "data:image/jpeg;base64," + base64.b64encode(payload).decode("ascii")
+    except Exception:  # noqa: BLE001 — при сбое сжатия пробуем исходные байты
+        logger.warning("Не удалось сжать фото расписания — отправляю исходные байты")
+    mime = "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mime = "image/webp"
+    return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+
+
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
     photo = message.photo[-1]
     telegram_file = await photo.get_file()
     image_bytes = await telegram_file.download_as_bytearray()
-    image_bytes64 = base64.b64encode(image_bytes).decode("utf-8")
-    image_data_url = f"data:image/jpeg;base64,{image_bytes64}"
+    image_data_url = await asyncio.to_thread(_encode_schedule_photo, bytes(image_bytes))
 
     await message.reply_text("Принял фото, распознаю расписание…")
     try:
@@ -394,7 +419,11 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Не смог разобрать это фото. Пришлите другой снимок или нажмите «Завершить».",
             reply_markup=_upload_markup(),
         )
-        logger.warning("Расписание: фото не распознано: %s", type(exc).__name__)
+        logger.warning(
+            "Расписание: фото не распознано: %s: %s",
+            type(exc).__name__,
+            str(exc)[:200],
+        )
         return TEMPLES
 
     await message.reply_text(

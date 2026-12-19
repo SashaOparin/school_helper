@@ -198,7 +198,7 @@ class MaxTransport(BaseRequest):
         return 30
 
     async def initialize(self):
-        self._http = httpx.AsyncClient(timeout=self.read_timeout, trust_env=False)
+        self._http = httpx.AsyncClient(timeout=self.read_timeout, trust_env=False, follow_redirects=True)
 
     async def shutdown(self):
         if self._http is not None:
@@ -463,10 +463,22 @@ class MaxTransport(BaseRequest):
                 logger.warning("MAX: список команд настраивается в кабинете бота")
             return True
         if endpoint == "answerCallbackQuery":
-            answer = await self.max.send_callback(
-                params["callback_query_id"], notification=params.get("text")
-            )
-            return answer.success
+            text = params.get("text")
+            notification = str(text)[:200] if text else "…"
+            try:
+                answer = await self.max.send_callback(
+                    params["callback_query_id"], notification=notification
+                )
+            except MaxApiError as error:
+                if 400 <= int(error.code) < 500:
+                    logger.warning(
+                        "MAX answerCallbackQuery rejected (HTTP %s): %s",
+                        error.code,
+                        _api_error_text(error.raw),
+                    )
+                    return False
+                raise
+            return bool(getattr(answer, "success", False))
         if endpoint == "getFile":
             file_id = params["file_id"]
             _, filename, size, _ = self._media[file_id]
@@ -476,7 +488,15 @@ class MaxTransport(BaseRequest):
             }
         if endpoint == "deleteMessage":
             mid = self._messages.get(params["message_id"])
-            return not mid or (await self.max.delete_message(mid)).success
+            if not mid:
+                return False
+            try:
+                deleted = await self.max.delete_message(mid)
+            except MaxApiError as error:
+                if error.code in (403, 404):
+                    return False
+                raise
+            return bool(getattr(deleted, "success", False))
 
         attachments = _keyboard(params.get("reply_markup"))
         is_html = params.get("parse_mode") == "HTML"

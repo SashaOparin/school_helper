@@ -5,6 +5,7 @@ Function-calling больше не используется: модель воз
 ValueError, чтобы вызывающий код не показывал ученику ложный успех.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -57,6 +58,7 @@ STRICT_USER_PROMPT = (
 )
 
 MAX_RECOGNITION_ATTEMPTS = 2
+MAX_LLM_FAILURES = 4
 FIRST_ATTEMPT_MAX_TOKENS = 2500
 RETRY_MAX_TOKENS = 4000
 
@@ -318,8 +320,11 @@ async def get_schedule_from_gpt(tg_id: int, photo: str) -> int:
     last_error = ""
     schedule_items: list[dict] = []
     shift = 0
+    attempt = 0
+    llm_failures = 0
 
-    for attempt in range(1, MAX_RECOGNITION_ATTEMPTS + 1):
+    while True:
+        attempt += 1
         if attempt == 1:
             user_prompt = USER_PROMPT
             max_tokens = FIRST_ATTEMPT_MAX_TOKENS
@@ -330,12 +335,28 @@ async def get_schedule_from_gpt(tg_id: int, photo: str) -> int:
                 "Schedule recognition: повторный запрос, причина=%s", last_error
             )
 
-        raw_answer = await llm.ask_image(
-            SYSTEM_PROMPT,
-            user_prompt,
-            photo,
-            max_tokens=max_tokens,
-        )
+        try:
+            raw_answer = await llm.ask_image(
+                SYSTEM_PROMPT,
+                user_prompt,
+                photo,
+                max_tokens=max_tokens,
+                timeout=60,
+            )
+        except llm.LLMError as exc:
+            llm_failures += 1
+            attempt -= 1
+            logger.warning(
+                "Schedule recognition: ошибка модели %d/%d: %s",
+                llm_failures,
+                MAX_LLM_FAILURES,
+                str(exc),
+            )
+            if llm_failures >= MAX_LLM_FAILURES:
+                raise
+            await asyncio.sleep(min(5 * llm_failures, 20))
+            continue
+
         logger.info(
             "Schedule recognition: attempt=%d, answer length=%d",
             attempt,
@@ -351,13 +372,13 @@ async def get_schedule_from_gpt(tg_id: int, photo: str) -> int:
                 attempt,
                 last_error,
             )
+            if attempt >= MAX_RECOGNITION_ATTEMPTS:
+                raise ValueError(
+                    "Расписание: модель не вернула ответ в формате JSON после "
+                    f"{MAX_RECOGNITION_ATTEMPTS} попыток. Последняя причина: {last_error}"
+                ) from exc
             continue
         break
-    else:
-        raise ValueError(
-            "Расписание: модель не вернула ответ в формате JSON после "
-            f"{MAX_RECOGNITION_ATTEMPTS} попыток. Последняя причина: {last_error}"
-        )
 
     added = await add_schedule_items(schedule_items, tg_id)
     if not isinstance(added, int):

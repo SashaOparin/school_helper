@@ -99,7 +99,9 @@ _client_cache_key: tuple[str, str, str] | None = None
 def _api_error(exc: BaseException) -> LLMError:
     """Обернуть исключение провайдера, не раскрывая ключ и тело запроса."""
     provider_name = {"kimi": "Kimi", "openai": "OpenAI", "openrouter": "OpenRouter"}[LLM_PROVIDER]
-    return LLMError(f"Ошибка обращения к {provider_name} API: {type(exc).__name__}")
+    status = getattr(exc, "status_code", None)
+    suffix = f" (HTTP {status})" if status else ""
+    return LLMError(f"Ошибка обращения к {provider_name} API: {type(exc).__name__}{suffix}")
 
 
 def get_client() -> AsyncOpenAI:
@@ -225,6 +227,7 @@ async def ask_image(
     *,
     max_tokens: int = DEFAULT_IMAGE_MAX_TOKENS,
     extra_images: tuple[str, ...] = (),
+    timeout: float | None = None,
 ) -> str:
     """Запрос с картинкой (data URL); возвращает только ответ, без reasoning."""
     if not image_data_url.strip():
@@ -248,6 +251,8 @@ async def ask_image(
         ],
         **_token_limit_kwargs(_effective_max_tokens(max_tokens)),
     }
+    if timeout is not None:
+        request["timeout"] = timeout
     if LLM_PROVIDER == "kimi":
         # Разбор оглавления не требует рассуждений: reasoning стоит токенов.
         request["reasoning_effort"] = "low"
