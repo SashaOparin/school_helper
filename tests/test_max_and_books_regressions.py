@@ -501,7 +501,7 @@ class QuizDuplicateAndSchedulePlainTests(unittest.IsolatedAsyncioTestCase):
                 await vh.victor_again(SimpleNamespace(callback_query=query), ctx)
         self.assertEqual(shuf.call_count, 5)
 
-    async def test_schedule_max_is_plain_without_links_and_tg_keeps_links(self):
+    async def test_schedule_max_is_day_buttons_without_links_and_tg_keeps_links(self):
         from handlers import schedule as sh
 
         items = [
@@ -552,8 +552,15 @@ class QuizDuplicateAndSchedulePlainTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("<i>", text)
                 self.assertNotIn("http", text)
                 self.assertNotIn("Нажмите на урок", text)
-                self.assertIn("География", text)
-                self.assertIn("08:55", text)
+                self.assertIn("Расписание", text)
+                rows = call_kw["reply_markup"].inline_keyboard
+                self.assertEqual([b.text for row in rows for b in row], ["Среда", "В главное меню"])
+                callbacks = [
+                    button.callback_data
+                    for row in rows
+                    for button in row
+                ]
+                self.assertEqual(callbacks, ["schday:2", "main_menu"])
 
 
 class MaxDetectionAfterPersistenceTests(unittest.TestCase):

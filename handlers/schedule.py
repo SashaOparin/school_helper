@@ -866,12 +866,184 @@ def render_schedule(
     return chunks
 
 
+MAX_SCHEDULE_DAYS = tuple(
+    name for name, _ in sorted(DAY_ORDER.items(), key=lambda item: item[1])
+)
+
+
+def _max_day_index(day_value) -> int | None:
+    canonical = DAY_ALIASES.get(str(day_value or "").strip().casefold().rstrip("."))
+    if canonical is None:
+        return None
+    return DAY_ORDER.get(canonical)
+
+
+def _max_lessons_for_day(items: list, day_index: int) -> list[dict]:
+    rows = [
+        row
+        for row in (items or [])
+        if isinstance(row, dict)
+        and not _is_archived(row)
+        and _max_day_index(row.get("day")) == day_index
+    ]
+    return sorted(rows, key=_max_lesson_sort_key)
+
+
+def _max_lesson_sort_key(row: dict) -> tuple:
+    start = _normalized_time(row.get("start_time")) or "99:99"
+    number = _lesson_number(row.get("number_subject"))
+    return (start, number if number is not None else 999, _row_id(row))
+
+
+async def _show_max_schedule_screen(update: Update, context, text: str, markup) -> None:
+    plain = _plain_schedule_text(text)
+    query = getattr(update, "callback_query", None)
+    if query is not None:
+        sent = await safe_edit(query, text=plain, reply_markup=markup, parse_mode=None)
+        message_obj = getattr(query, "message", None)
+        message_id = (
+            getattr(sent, "message_id", None)
+            or getattr(sent, "id", None)
+            or getattr(message_obj, "message_id", None)
+            or getattr(message_obj, "id", None)
+        )
+    else:
+        sent = await context.bot.send_message(
+            chat_id=update.effective_chat.id, text=plain, reply_markup=markup
+        )
+        message_id = getattr(sent, "message_id", None) or getattr(sent, "id", None)
+    if message_id is not None:
+        context.user_data["schedule_message_id"] = int(message_id)
+    await _delete_schedule_chunks(
+        update, context, keep_message_id=message_id
+    )
+
+
+async def _open_max_schedule_days(
+    update: Update, context, *, answer: bool = True
+) -> int:
+    query = getattr(update, "callback_query", None)
+    if query is not None and answer:
+        await safe_answer(query)
+    items = await get_schedule_items(update.effective_user.id)
+    days_present: set[int] = set()
+    for row in items or []:
+        if isinstance(row, dict) and not _is_archived(row):
+            day_index = _max_day_index(row.get("day"))
+            if day_index is not None:
+                days_present.add(day_index)
+
+    keyboard = [
+        [
+            InlineKeyboardButton(
+                MAX_SCHEDULE_DAYS[index].capitalize(),
+                callback_data=f"schday:{index}",
+            )
+        ]
+        for index in sorted(days_present)
+    ]
+    keyboard.append([InlineKeyboardButton("В главное меню", callback_data="main_menu")])
+    text = (
+        "Расписание. Выбери день недели:"
+        if days_present
+        else "Расписание пока пустое."
+    )
+    await _show_max_schedule_screen(update, context, text, InlineKeyboardMarkup(keyboard))
+    return TEMPLES
+
+
+async def open_schedule_day_max(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """MAX: уроки выбранного дня недели кнопками."""
+    query = update.callback_query
+    await safe_answer(query)
+    _head, _, tail = str(getattr(query, "data", "") or "").partition(":")
+    day_index = int(tail) if tail.isascii() and tail.isdigit() else -1
+    if not 0 <= day_index < len(MAX_SCHEDULE_DAYS):
+        return await _open_max_schedule_days(update, context, answer=False)
+
+    items = await get_schedule_items(update.effective_user.id)
+    rows = _max_lessons_for_day(items, day_index)
+    keyboard = []
+    for position, row in enumerate(rows, start=1):
+        number = _lesson_number(row.get("number_subject"))
+        number_text = str(number if number is not None else position)
+        subject = " ".join(str(row.get("subject") or "").split()) or "Без названия"
+        if len(subject) > 36:
+            subject = subject[:35].rstrip() + "…"
+        start = _normalized_time(row.get("start_time"))
+        label = f"{number_text}. {subject} · {start}" if start else f"{number_text}. {subject}"
+        keyboard.append(
+            [InlineKeyboardButton(label, callback_data=f"schitem:{_row_id(row)}")]
+        )
+
+    keyboard.append([InlineKeyboardButton("Назад", callback_data="open_schedule")])
+    keyboard.append([InlineKeyboardButton("В главное меню", callback_data="main_menu")])
+    text = (
+        f"{MAX_SCHEDULE_DAYS[day_index].capitalize()}\nВыберите урок:"
+        if rows
+        else f"{MAX_SCHEDULE_DAYS[day_index].capitalize()}\nУроков нет."
+    )
+    await _show_max_schedule_screen(update, context, text, InlineKeyboardMarkup(keyboard))
+    return TEMPLES
+
+
+async def open_subject_card_max(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """MAX: карточка выбранного урока с возвратом к списку уроков его дня."""
+    from handlers.start_handler import _subject_card_text
+
+    query = update.callback_query
+    await safe_answer(query)
+    lesson_id = _callback_subject_id(getattr(query, "data", None), "schitem")
+    subject = (
+        await get_schedule_item_by_id(update.effective_user.id, lesson_id)
+        if lesson_id is not None
+        else None
+    )
+    if subject is None:
+        markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("К дням недели", callback_data="open_schedule")]]
+        )
+        await _show_max_schedule_screen(
+            update, context, "Этот урок больше не найден в расписании.", markup
+        )
+        return TEMPLES
+
+    context.user_data["editing_id"] = lesson_id
+    context.user_data.pop("editing_time_id", None)
+    context.user_data.pop("editing_prompt_id", None)
+
+    archived = _is_archived(subject)
+    keyboard = []
+    if archived:
+        keyboard.append(
+            [InlineKeyboardButton("Вернуть в расписание", callback_data=f"restore_subject:{lesson_id}")]
+        )
+    else:
+        keyboard.extend(
+            [
+                [InlineKeyboardButton("Учить по этому предмету", callback_data=f"subj_study:{lesson_id}")],
+                [InlineKeyboardButton("Изменить описание", callback_data=f"subj_desc:{lesson_id}")],
+                [InlineKeyboardButton("🗑 Убрать в архив", callback_data="request_subject_deletion")],
+            ]
+        )
+    day_index = _max_day_index(subject.get("day"))
+    back_data = f"schday:{day_index}" if day_index is not None else "open_schedule"
+    keyboard.append([InlineKeyboardButton("Назад", callback_data=back_data)])
+
+    await _show_max_schedule_screen(
+        update, context, _subject_card_text(subject), InlineKeyboardMarkup(keyboard)
+    )
+    return EDITING_DESC
+
+
 async def open_schedule(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     *,
     answer: bool = True,
 ):
+    if _is_max_context(context):
+        return await _open_max_schedule_days(update, context, answer=answer)
     query = update.callback_query
     current_message_id = None
     if query:
