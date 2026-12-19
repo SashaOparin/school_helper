@@ -1,4 +1,4 @@
-"""Схема расписания в MAX: дни кнопками → уроки кнопками → карточка предмета."""
+"""Схема в MAX: запускается кнопкой «Удалить предмет из расписания», обычное расписание отдельно."""
 
 import copy
 import os
@@ -100,7 +100,7 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(success=True)
 
     def screen(self):
-        if self.edited and (not self.sent or len(self.edited) >= len(self.sent)):
+        if self.edited:
             mid, text, attachments, _fmt = self.edited[-1]
         else:
             mid, params = self.sent[-1]
@@ -116,14 +116,13 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
 
     async def click(self, payload, mid="mid.screen.1"):
         user = {"user_id": abs(USER_ID), "first_name": "Александр"}
-        sender = BOT_INFO
         event = {
             "update_type": "message_callback",
             "timestamp": TIMESTAMP,
             "callback": {"user": user, "callback_id": f"cb-{payload}-{len(self.edited)}", "payload": payload},
             "message": {
                 "body": {"mid": mid, "text": "Экран", "attachments": []},
-                "sender": sender,
+                "sender": BOT_INFO,
                 "recipient": {"chat_type": "dialog", "chat_id": 12345},
                 "timestamp": TIMESTAMP,
             },
@@ -132,34 +131,51 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(updates), 1)
         await self.application.process_update(updates[0])
 
-    async def test_full_navigation_days_to_lessons_to_card_to_archive_confirm(self):
+    async def test_open_schedule_plain_text_with_new_button_only(self):
         await self.click("open_schedule")
+        text, buttons = self.screen()
+        self.assertIn("География", text)
+        self.assertIn("08:55", text)
+        self.assertNotIn("t.me", text)
+        self.assertNotIn("<a", text)
+        callbacks = [cb for _t, cb in buttons]
+        self.assertIn("sched_del_start", callbacks)
+        labels_by_cb = dict((cb, label) for label, cb in buttons)
+        self.assertEqual(labels_by_cb["sched_del_start"], "Удалить предмет из расписания")
+        self.assertFalse(any(str(cb).startswith("schday:") for cb in callbacks))
+
+    async def test_scheme_starts_only_from_new_button_and_navigates(self):
+        await self.click("sched_del_start")
         text, buttons = self.screen()
         self.assertEqual(text, "Расписание. Выбери день недели:")
         self.assertEqual(
             buttons,
-            [("Понедельник", "schday:0"), ("Среда", "schday:2"), ("В главное меню", "main_menu")],
+            [
+                ("Понедельник", "schday:0"),
+                ("Среда", "schday:2"),
+                ("Назад", "open_schedule"),
+                ("В главное меню", "main_menu"),
+            ],
         )
 
-        day_payloads = [p for _t, p in buttons]
-        self.assertNotIn("start_schedule", day_payloads)
-        self.assertNotIn("manual_add", day_payloads)
-        self.assertNotIn("request_schedule_deletion", day_payloads)
-
         await self.click("schday:2")
-        text, buttons = self.screen()
+        _text, buttons = self.screen()
         self.assertEqual(
             buttons,
             [
                 ("2. География · 08:55", "schitem:77"),
                 ("3. Английский язык · 09:55", "schitem:78"),
-                ("Назад", "open_schedule"),
+                ("Назад", "sched_del_start"),
                 ("В главное меню", "main_menu"),
             ],
         )
         self.assertNotIn("каб.", str(buttons))
         self.assertNotIn("12", buttons[0][0])
 
+        await self.click("sched_del_start")
+        self.assertEqual(self.screen()[0], "Расписание. Выбери день недели:")
+
+        await self.click("schday:2")
         await self.click("schitem:77")
         text, buttons = self.screen()
         self.assertIn("Предмет: «География»", text)
@@ -176,15 +192,15 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([cb for _t, cb in buttons], ["confirm_subject_deletion", "cancel_subject_deletion"])
 
         await self.click("cancel_subject_deletion")
-        text, buttons = self.screen()
-        self.assertEqual(text, "Расписание. Выбери день недели:")
+        self.assertIn("География", self.screen()[0])
+        self.assertIn("sched_del_start", [cb for _t, cb in self.screen()[1]])
 
+        await self.click("sched_del_start")
         await self.click("schday:0")
-        _text, buttons = self.screen()
-        self.assertEqual(buttons[0], ("1. Алгебра · 08:05", "schitem:10"))
+        self.assertEqual(self.screen()[1][0], ("1. Алгебра · 08:05", "schitem:10"))
 
     async def test_card_back_button_returns_to_same_day_list(self):
-        await self.click("open_schedule")
+        await self.click("sched_del_start")
         await self.click("schday:2")
         await self.click("schitem:78")
         _text, buttons = self.screen()
@@ -192,8 +208,7 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(back_payload, "schday:2")
 
         await self.click(back_payload)
-        _text, buttons = self.screen()
-        self.assertEqual(buttons[0], ("2. География · 08:55", "schitem:77"))
+        self.assertEqual(self.screen()[1][0], ("2. География · 08:55", "schitem:77"))
 
     async def test_missing_number_and_time_label_fallback(self):
         custom = copy.deepcopy(LESSONS)
@@ -204,7 +219,7 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
             "get_schedule_items",
             new=AsyncMock(side_effect=lambda uid, **kw: [dict(x) for x in custom if x["tg_id"] == uid and x["status"] == "active"]),
         ):
-            await self.click("open_schedule")
+            await self.click("sched_del_start")
             await self.click("schday:2")
             _text, buttons = self.screen()
             labels = [label for label, _cb in buttons]
@@ -213,7 +228,7 @@ class MaxScheduleSchemeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TgScheduleUnchangedTests(unittest.IsolatedAsyncioTestCase):
-    async def test_tg_open_schedule_still_uses_html_links_not_scheme_callbacks(self):
+    async def test_tg_open_schedule_unchanged_and_no_new_button(self):
         items = [
             {"id": 77, "subject": "География", "day": "среда", "number_subject": 2, "start_time": "08:55", "end_time": "09:35", "status": "active", "room": "12", "description": ""}
         ]
@@ -242,6 +257,7 @@ class TgScheduleUnchangedTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<a href=", text)
         self.assertIn("https://t.me/tg_bot", text)
         callbacks = [b.callback_data for row in kw["reply_markup"].inline_keyboard for b in row]
+        self.assertNotIn("sched_del_start", callbacks)
         self.assertFalse(any(c.startswith("schday:") for c in callbacks))
 
 

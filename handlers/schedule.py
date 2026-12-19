@@ -942,6 +942,7 @@ async def _open_max_schedule_days(
         ]
         for index in sorted(days_present)
     ]
+    keyboard.append([InlineKeyboardButton("Назад", callback_data="open_schedule")])
     keyboard.append([InlineKeyboardButton("В главное меню", callback_data="main_menu")])
     text = (
         "Расписание. Выбери день недели:"
@@ -950,6 +951,11 @@ async def _open_max_schedule_days(
     )
     await _show_max_schedule_screen(update, context, text, InlineKeyboardMarkup(keyboard))
     return TEMPLES
+
+
+async def start_schedule_day_picker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """MAX: запуск схемы выбора урока по кнопке «Удалить предмет из расписания»."""
+    return await _open_max_schedule_days(update, context, answer=True)
 
 
 async def open_schedule_day_max(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -976,7 +982,7 @@ async def open_schedule_day_max(update: Update, context: ContextTypes.DEFAULT_TY
             [InlineKeyboardButton(label, callback_data=f"schitem:{_row_id(row)}")]
         )
 
-    keyboard.append([InlineKeyboardButton("Назад", callback_data="open_schedule")])
+    keyboard.append([InlineKeyboardButton("Назад", callback_data="sched_del_start")])
     keyboard.append([InlineKeyboardButton("В главное меню", callback_data="main_menu")])
     text = (
         f"{MAX_SCHEDULE_DAYS[day_index].capitalize()}\nВыберите урок:"
@@ -1001,7 +1007,7 @@ async def open_subject_card_max(update: Update, context: ContextTypes.DEFAULT_TY
     )
     if subject is None:
         markup = InlineKeyboardMarkup(
-            [[InlineKeyboardButton("К дням недели", callback_data="open_schedule")]]
+            [[InlineKeyboardButton("К дням недели", callback_data="sched_del_start")]]
         )
         await _show_max_schedule_screen(
             update, context, "Этот урок больше не найден в расписании.", markup
@@ -1042,8 +1048,6 @@ async def open_schedule(
     *,
     answer: bool = True,
 ):
-    if _is_max_context(context):
-        return await _open_max_schedule_days(update, context, answer=answer)
     query = update.callback_query
     current_message_id = None
     if query:
@@ -1102,6 +1106,15 @@ async def open_schedule(
                 InlineKeyboardButton(
                     f"↩ Вернуть: {title}",
                     callback_data=f"restore_subject:{item_id}",
+                )
+            ]
+        )
+    if _is_max_context(context):
+        keyboard.append(
+            [
+                InlineKeyboardButton(
+                    "Удалить предмет из расписания",
+                    callback_data="sched_del_start",
                 )
             ]
         )
