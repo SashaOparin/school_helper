@@ -479,6 +479,11 @@ CLOCK_PATTERN = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
 
 def _is_max_context(context) -> bool:
+    from services.max_transport import MaxTransport
+
+    bot = getattr(context, "bot", None)
+    if isinstance(getattr(bot, "request", None), MaxTransport):
+        return True
     bot_data = getattr(context, "bot_data", None) or {}
     return bot_data.get("deep_link_domain") == "max.ru"
 

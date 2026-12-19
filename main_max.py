@@ -133,6 +133,7 @@ async def main():
     application = build_application(transport, persistence_path=PERSISTENCE_PATH)
     try:
         async with application:
+            application.bot_data["deep_link_domain"] = "max.ru"
             await post_init(application)
             await application.start()
             try:

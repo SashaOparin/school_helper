@@ -554,3 +554,14 @@ class QuizDuplicateAndSchedulePlainTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("Нажмите на урок", text)
                 self.assertIn("География", text)
                 self.assertIn("08:55", text)
+
+
+class MaxDetectionAfterPersistenceTests(unittest.TestCase):
+    def test_max_context_detected_by_transport_when_bot_data_wiped(self):
+        from handlers.schedule import _is_max_context
+
+        max_bot = SimpleNamespace()
+        transport = MaxTransport(max_bot)
+        bot = SimpleNamespace(request=transport)
+        ctx = SimpleNamespace(bot=bot, bot_data={})
+        self.assertTrue(_is_max_context(ctx))
