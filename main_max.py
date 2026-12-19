@@ -91,6 +91,15 @@ async def poll(bot, transport, application, stop_event: asyncio.Event | None = N
             logger.info("MAX polling started")
             ready = True
         for event in batch.get("updates", ()):
+            message = event.get("message") or {}
+            callback = event.get("callback") or {}
+            sender = message.get("sender") or callback.get("user") or event.get("user") or {}
+            logger.info(
+                "MAX event: type=%s mid=%s sender=%s",
+                event.get("update_type"),
+                (message.get("body") or {}).get("mid") or callback.get("callback_id"),
+                sender.get("user_id"),
+            )
             try:
                 for update in transport.updates(event, application.bot):
                     await application.update_queue.put(update)
