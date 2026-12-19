@@ -775,7 +775,23 @@ def render_schedule(
             day_key,
             {"label": html.escape(day_label), "slots": {}},
         )
-        day["slots"].setdefault(slot_key, []).append(row)
+        slot_rows = day["slots"].setdefault(slot_key, [])
+        subject_key = " ".join(str(row.get("subject") or "").split()).casefold()
+        duplicate_row = next(
+            (
+                existing
+                for existing in slot_rows
+                if " ".join(str(existing.get("subject") or "").split()).casefold() == subject_key
+            ),
+            None,
+        )
+        if duplicate_row is not None:
+            if not duplicate_row.get("room") and row.get("room"):
+                duplicate_row["room"] = row["room"]
+            if not duplicate_row.get("_end_time") and row.get("_end_time"):
+                duplicate_row["_end_time"] = row["_end_time"]
+            continue
+        slot_rows.append(row)
 
     day_chunks: list[str] = []
     renumbered = False
